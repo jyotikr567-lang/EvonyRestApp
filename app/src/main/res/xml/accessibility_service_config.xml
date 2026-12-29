@@ -5,3 +5,4 @@
     android:canPerformGestures="true"
     android:description="@string/app_name"
     android:notificationTimeout="100" />
+
