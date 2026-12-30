@@ -1,4 +1,4 @@
-package com.example.evonyrestapp
+package com.evony.restapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -20,6 +21,9 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -34,28 +38,25 @@ class RestAccessibilityService : AccessibilityService() {
     private lateinit var windowManager: WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgExecutor = Executors.newSingleThreadExecutor()
+    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     private var isRunning = false
     private lateinit var toggleButton: TextView
     private lateinit var controlPanel: LinearLayout
 
-    private val targetViews = mutableListOf<TextView>()
-    private val targetParams = mutableListOf<WindowManager.LayoutParams>()
-
-    private var loopCount = 0
-    private var isAskingGemini = false
+    private var idleCycles = 0
+    private var isProcessing = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         setupControlPanel()
-        setupTargetButtons()
     }
 
     private fun setupControlPanel() {
         controlPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(16, 12, 16, 12)
+            setPadding(14, 10, 14, 10)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC1A1A1A"))
                 cornerRadius = 30f
@@ -87,55 +88,15 @@ class RestAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 50
-            y = 150
+            x = 40
+            y = 140
         }
 
         makeDraggable(controlPanel, panelParams)
         windowManager.addView(controlPanel, panelParams)
     }
 
-    private fun setupTargetButtons() {
-        val prefs = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
-
-        for (i in 1..5) {
-            val target = TextView(this).apply {
-                text = i.toString()
-                setTextColor(Color.WHITE)
-                textSize = 14f
-                gravity = Gravity.CENTER
-                width = 90
-                height = 90
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#9900796B"))
-                    setStroke(3, Color.WHITE)
-                }
-            }
-
-            val savedX = prefs.getInt("target_${i}_x", 150 + (i * 110))
-            val savedY = prefs.getInt("target_${i}_y", 400)
-
-            val params = WindowManager.LayoutParams(
-                90,
-                90,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = savedX
-                y = savedY
-            }
-
-            makeDraggable(target, params, i)
-            windowManager.addView(target, params)
-            targetViews.add(target)
-            targetParams.add(params)
-        }
-    }
-
-    private fun makeDraggable(view: View, params: WindowManager.LayoutParams, targetIndex: Int = -1) {
+    private fun makeDraggable(view: View, params: WindowManager.LayoutParams) {
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -143,8 +104,6 @@ class RestAccessibilityService : AccessibilityService() {
         var isMoving = false
 
         view.setOnTouchListener { v, event ->
-            if (isRunning && targetIndex != -1) return@setOnTouchListener false
-
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -164,15 +123,7 @@ class RestAccessibilityService : AccessibilityService() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isMoving) {
-                        v.performClick()
-                    } else if (targetIndex != -1) {
-                        getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
-                            .edit()
-                            .putInt("target_${targetIndex}_x", params.x)
-                            .putInt("target_${targetIndex}_y", params.y)
-                            .apply()
-                    }
+                    if (!isMoving) v.performClick()
                     true
                 }
                 else -> false
@@ -185,86 +136,29 @@ class RestAccessibilityService : AccessibilityService() {
         if (isRunning) {
             toggleButton.text = "REST: ON"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#388E3C"))
-            setTargetsClickThrough(true)
-            loopCount = 0
-            startHumanRallyLoop(0)
+            idleCycles = 0
+            scheduleNextScan(500L)
         } else {
             toggleButton.text = "REST: OFF"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#D32F2F"))
-            setTargetsClickThrough(false)
+            isProcessing = false
             mainHandler.removeCallbacksAndMessages(null)
         }
     }
 
-    private fun setTargetsClickThrough(clickThrough: Boolean) {
-        for (i in targetViews.indices) {
-            val params = targetParams[i]
-            params.flags = if (clickThrough) {
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-            }
-            targetViews[i].alpha = if (clickThrough) 0.45f else 1.0f
-            windowManager.updateViewLayout(targetViews[i], params)
-        }
-    }
-
-    private fun startHumanRallyLoop(stepIndex: Int) {
+    private fun scheduleNextScan(delayMs: Long) {
         if (!isRunning) return
-
-        if (stepIndex == 0) {
-            loopCount++
-            val apiKey = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
-                .getString("gemini_api_key", "") ?: ""
-            if (apiKey.isNotEmpty() && loopCount % 4 == 0 && !isAskingGemini) {
-                consultGeminiBrain(apiKey)
-                return
-            }
-        }
-
-        val targetView = targetViews[stepIndex]
-        val location = IntArray(2)
-        targetView.getLocationOnScreen(location)
-
-        val humanDriftX = Random.nextInt(-12, 13).toFloat()
-        val humanDriftY = Random.nextInt(-12, 13).toFloat()
-
-        val clickX = location[0] + (targetView.width / 2f) + humanDriftX
-        val clickY = location[1] + (targetView.height / 2f) + humanDriftY
-
-        performHumanClick(clickX, clickY)
-
-        val nextStep = (stepIndex + 1) % targetViews.size
-        val delayMs = if (nextStep == 0) {
-            Random.nextLong(1800L, 2600L)
-        } else {
-            Random.nextLong(700L, 1150L)
-        }
-
         mainHandler.postDelayed({
-            startHumanRallyLoop(nextStep)
+            if (isRunning && !isProcessing) {
+                scanScreenAndAct()
+            }
         }, delayMs)
     }
 
-    private fun performHumanClick(x: Float, y: Float) {
-        if (x < 0f || y < 0f) return
-        val path = Path().apply {
-            moveTo(x, y)
-            lineTo(x + Random.nextInt(-2, 3), y + Random.nextInt(-2, 3))
-        }
-        val duration = Random.nextLong(75L, 136L)
-        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
-    }
+    private fun scanScreenAndAct() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        isProcessing = true
 
-    private fun consultGeminiBrain(apiKey: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            startHumanRallyLoop(0)
-            return
-        }
-
-        isAskingGemini = true
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
             mainExecutor,
@@ -277,31 +171,109 @@ class RestAccessibilityService : AccessibilityService() {
                     screenshot.hardwareBuffer.close()
 
                     if (bitmap == null) {
-                        isAskingGemini = false
-                        startHumanRallyLoop(0)
+                        isProcessing = false
+                        scheduleNextScan(1000L)
                         return
                     }
 
-                    bgExecutor.execute {
-                        val actionCoords = askGeminiForAction(apiKey, bitmap)
-                        bitmap.recycle()
-                        mainHandler.post {
-                            isAskingGemini = false
-                            if (!isRunning) return@post
-                            if (actionCoords != null) {
-                                performHumanClick(actionCoords.first, actionCoords.second)
+                    val image = InputImage.fromBitmap(bitmap, 0)
+                    textRecognizer.process(image)
+                        .addOnSuccessListener { visionText ->
+                            if (!isRunning) {
+                                bitmap.recycle()
+                                isProcessing = false
+                                return@addOnSuccessListener
                             }
-                            mainHandler.postDelayed({ startHumanRallyLoop(0) }, 1200L)
+
+                            var targetBox: Rect? = null
+                            var foundAction = ""
+
+                            for (block in visionText.textBlocks) {
+                                for (line in block.lines) {
+                                    val txt = line.text.trim().lowercase()
+                                    val box = line.boundingBox ?: continue
+
+                                    if (txt == "march" || txt.contains("march")) {
+                                        targetBox = box
+                                        foundAction = "march"
+                                        break
+                                    } else if (foundAction != "march" && (txt == "join" || txt.contains("join"))) {
+                                        targetBox = box
+                                        foundAction = "join"
+                                    } else if (foundAction.isEmpty() && (txt.contains("alliance war") || txt.contains("confirm") || txt.contains("reconnect"))) {
+                                        targetBox = box
+                                        foundAction = "other"
+                                    }
+                                }
+                                if (foundAction == "march") break
+                            }
+
+                            if (targetBox != null) {
+                                idleCycles = 0
+                                val driftX = Random.nextInt(-10, 11).toFloat()
+                                val driftY = Random.nextInt(-8, 9).toFloat()
+                                val tapX = targetBox.exactCenterX() + driftX
+                                val tapY = targetBox.exactCenterY() + driftY
+
+                                performHumanClick(tapX, tapY)
+                                bitmap.recycle()
+                                isProcessing = false
+                                scheduleNextScan(Random.nextLong(900L, 1400L))
+                            } else {
+                                idleCycles++
+                                val apiKey = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
+                                    .getString("gemini_api_key", "") ?: ""
+
+                                if (apiKey.isNotEmpty() && idleCycles % 6 == 0) {
+                                    bgExecutor.execute {
+                                        val coords = askGeminiForAction(apiKey, bitmap)
+                                        bitmap.recycle()
+                                        mainHandler.post {
+                                            if (isRunning && coords != null) {
+                                                performHumanClick(coords.first, coords.second)
+                                            }
+                                            isProcessing = false
+                                            scheduleNextScan(1200L)
+                                        }
+                                    }
+                                } else {
+                                    val rallyIconX = bitmap.width * 0.93f + Random.nextInt(-8, 9)
+                                    val rallyIconY = bitmap.height * 0.42f + Random.nextInt(-15, 16)
+                                    bitmap.recycle()
+
+                                    if (idleCycles % 3 == 0) {
+                                        performHumanClick(rallyIconX, rallyIconY)
+                                    }
+                                    isProcessing = false
+                                    scheduleNextScan(Random.nextLong(1100L, 1600L))
+                                }
+                            }
                         }
-                    }
+                        .addOnFailureListener {
+                            bitmap.recycle()
+                            isProcessing = false
+                            scheduleNextScan(1000L)
+                        }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    isAskingGemini = false
-                    startHumanRallyLoop(0)
+                    isProcessing = false
+                    scheduleNextScan(1000L)
                 }
             }
         )
+    }
+
+    private fun performHumanClick(x: Float, y: Float) {
+        if (x < 0f || y < 0f) return
+        val path = Path().apply {
+            moveTo(x, y)
+            lineTo(x + Random.nextInt(-2, 3), y + Random.nextInt(-2, 3))
+        }
+        val duration = Random.nextLong(75L, 136L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        dispatchGesture(gesture, null, null)
     }
 
     private fun askGeminiForAction(apiKey: String, bitmap: Bitmap): Pair<Float, Float>? {
@@ -317,11 +289,9 @@ class RestAccessibilityService : AccessibilityService() {
             val base64Image = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
 
             val prompt = """
-                You are an AI assistant playing Evony: The King's Return. 
-                Look at this game screenshot (${scaledWidth}x${scaledHeight}).
-                If there is a popup blocking the screen (like Reconnect, Close X, Confirm, Join Rally, or March), return the exact X and Y pixel coordinates to tap.
-                If everything looks normal and no special tap is needed, return {"action":"none"}.
-                Respond ONLY in valid JSON like: {"action":"tap","x":250,"y":600}
+                You are playing Evony: The King's Return. Look at this screenshot (${scaledWidth}x${scaledHeight}).
+                Find the Rally icon, Join button, March button, or close/confirm button if a popup is blocking.
+                Respond ONLY in JSON: {"action":"tap","x":250,"y":600} or {"action":"none"}.
             """.trimIndent()
 
             val jsonBody = JSONObject().apply {
@@ -388,7 +358,6 @@ class RestAccessibilityService : AccessibilityService() {
         mainHandler.removeCallbacksAndMessages(null)
         try {
             if (::controlPanel.isInitialized) windowManager.removeView(controlPanel)
-            targetViews.forEach { windowManager.removeView(it) }
         } catch (_: Exception) {
         }
     }
