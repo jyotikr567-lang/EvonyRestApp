@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +42,7 @@ class RestAccessibilityService : AccessibilityService() {
     private val executor = Executors.newSingleThreadExecutor()
 
     private var counterTextView: TextView? = null
+    private var statusTextView: TextView? = null
     private var toggleButton: Button? = null
     private var isBusy = false
 
@@ -63,31 +65,47 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // 1. COMPACT FLOATING PANEL (1 ON/OFF BUTTON + MARCH COUNTER)
+    // 1. MEDICINE CAPSULE SHAPED FLOATING PANEL (ROUNDED CORNERS)
     // =========================================================================
+    private fun createCapsuleDrawable(fillColorHex: String, borderColorHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 999f // Full medicine capsule roundness
+            setColor(Color.parseColor(fillColorHex))
+            if (borderColorHex != null) {
+                setStroke(3, Color.parseColor(borderColorHex))
+            }
+        }
+    }
+
     private fun setupFloatingPanel() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(Color.parseColor("#CC1A1A1A"))
-            setPadding(20, 14, 20, 14)
+            background = createCapsuleDrawable("#D9161616", "#55FFFFFF")
+            setPadding(28, 18, 28, 18)
         }
 
         toggleButton = Button(this).apply {
             text = "REST: OFF"
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#B71C1C"))
+            background = createCapsuleDrawable("#C62828")
             textSize = 13f
+            setPadding(36, 10, 36, 10)
+            minHeight = 0
+            minimumHeight = 0
             setOnClickListener {
                 isRunning = !isRunning
                 if (isRunning) {
                     text = "REST: ON"
-                    setBackgroundColor(Color.parseColor("#1B5E20"))
+                    background = createCapsuleDrawable("#2E7D32")
+                    updateStatus("Scanning...")
                 } else {
                     text = "REST: OFF"
-                    setBackgroundColor(Color.parseColor("#B71C1C"))
+                    background = createCapsuleDrawable("#C62828")
+                    updateStatus("Stopped")
                 }
             }
         }
@@ -97,11 +115,20 @@ class RestAccessibilityService : AccessibilityService() {
             setTextColor(Color.parseColor("#FFD54F"))
             textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 0)
+            setPadding(0, 6, 0, 0)
+        }
+
+        statusTextView = TextView(this).apply {
+            text = "Ready"
+            setTextColor(Color.LTGRAY)
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setPadding(0, 2, 0, 0)
         }
 
         layout.addView(toggleButton)
         layout.addView(counterTextView)
+        layout.addView(statusTextView)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -145,14 +172,22 @@ class RestAccessibilityService : AccessibilityService() {
         windowManager?.addView(floatingView, params)
     }
 
+    private fun updateStatus(msg: String) {
+        handler.post { statusTextView?.text = msg }
+    }
+
     // =========================================================================
-    // 2. SCREEN CAPTURE + AI VISION / COORDINATE AUTOMATION LOOP
+    // 2. SCREEN CAPTURE + GEMINI AI VISION LOOP
     // =========================================================================
     private fun startMainLoop() {
         handler.postDelayed(object : Runnable {
             override fun run() {
-                if (isRunning && !isBusy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    captureAndAnalyzeScreen()
+                if (isRunning && !isBusy) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        captureAndAnalyzeScreen()
+                    } else {
+                        updateStatus("Need Android 11+")
+                    }
                 }
                 handler.postDelayed(this, Random.nextLong(2800, 4200))
             }
@@ -176,53 +211,47 @@ class RestAccessibilityService : AccessibilityService() {
                     screenshot.hardwareBuffer.close()
 
                     if (bitmap != null) {
-                        val prefs = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
-                        val apiKey = prefs.getString("gemini_api_key", "") ?: ""
-
+                        val apiKey = getSavedApiKey()
                         if (apiKey.isNotEmpty()) {
                             analyzeWithGemini(bitmap, apiKey)
                         } else {
-                            // Fallback agar API key nahi daali hai: March screen detect karke preset + march dabaye
-                            handleFallbackWithoutApiKey(bitmap)
+                            updateStatus("No API Key!")
+                            isBusy = false
                         }
                     } else {
+                        updateStatus("Screen Err")
                         isBusy = false
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
+                    updateStatus("Cap Err: $errorCode")
                     isBusy = false
                 }
             }
         )
     }
 
-    private fun handleFallbackWithoutApiKey(bitmap: Bitmap) {
-        // Check if bottom-right has golden "March" button & top has "Select a Preset"
-        val isMarchScreen = isMarchSetupScreenByPixel(bitmap)
-        handler.post {
-            if (isMarchScreen) {
-                executePresetAndMarch()
-            } else {
-                // Row 1 Join button tap
-                tapPercent(0.85f, 0.44f)
-                handler.postDelayed({ isBusy = false }, 1800)
+    private fun getSavedApiKey(): String {
+        val prefNames = listOf("EvonyAIPrefs", "EvonyRestPrefs", "app_prefs", "settings")
+        val keyNames = listOf("gemini_api_key", "api_key", "apiKey", "GEMINI_API_KEY")
+        for (pName in prefNames) {
+            val prefs = getSharedPreferences(pName, Context.MODE_PRIVATE)
+            for (kName in keyNames) {
+                val value = prefs.getString(kName, "")?.trim() ?: ""
+                if (value.startsWith("AIza")) return value
+            }
+            for ((_, v) in prefs.all) {
+                val str = v?.toString()?.trim() ?: ""
+                if (str.startsWith("AIza")) return str
             }
         }
-    }
-
-    private fun isMarchSetupScreenByPixel(bitmap: Bitmap): Boolean {
-        // Bottom-left "Reset" (reddish) and Bottom-right "March" (golden) check
-        val w = bitmap.width
-        val h = bitmap.height
-        val marchPixel = bitmap.getPixel((w * 0.77f).toInt(), (h * 0.965f).toInt())
-        val r = Color.red(marchPixel)
-        val g = Color.green(marchPixel)
-        return r > 140 && g > 100
+        return ""
     }
 
     private fun analyzeWithGemini(bitmap: Bitmap, apiKey: String) {
         try {
+            updateStatus("AI Checking...")
             val scaled = Bitmap.createScaledBitmap(bitmap, 540, 1170, true)
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
@@ -254,10 +283,16 @@ class RestAccessibilityService : AccessibilityService() {
                 4. Reply JOIN_ROW_1 if Row 1 has green "Join" and allowed monster; else JOIN_ROW_2; else JOIN_ROW_3; else WAIT.
             """.trimIndent()
 
-            val url = URL("https://googleapis.com")
+            val host = "googleapis.com"
+            val path = "/v1beta/models/gemini-2.5-flash-lite:generateContent"
+            val fullUrl = "https://$host$path?key=$apiKey"
+
+            val url = URL(fullUrl)
             val conn = url.openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.setRequestProperty("Content-Type", "application/json")
+            conn.connectTimeout = 10000
+            conn.readTimeout = 10000
             conn.doOutput = true
 
             val body = JSONObject().apply {
@@ -273,11 +308,21 @@ class RestAccessibilityService : AccessibilityService() {
             }
 
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
+
+            val code = conn.responseCode
+            if (code != 200) {
+                updateStatus("API Err: $code")
+                isBusy = false
+                return
+            }
+
             val responseText = conn.inputStream.bufferedReader().readText()
             val decision = JSONObject(responseText)
                 .getJSONArray("candidates").getJSONObject(0)
                 .getJSONObject("content").getJSONArray("parts")
                 .getJSONObject(0).getString("text").trim().uppercase()
+
+            updateStatus(decision)
 
             handler.post {
                 when {
@@ -298,31 +343,30 @@ class RestAccessibilityService : AccessibilityService() {
                 }
             }
         } catch (e: Exception) {
+            updateStatus("Net Err")
             handler.post { isBusy = false }
         }
     }
 
     // =========================================================================
-    // 3. EXACT MARCH PRESET (I - VI) & MARCH BUTTON COORDINATES (SCREENSHOT 2)
+    // 3. EXACT MARCH PRESET (I - VI) & MARCH BUTTON COORDINATES
     // =========================================================================
     private fun executePresetAndMarch() {
-        // Exact X positions of Preset I, II, III, IV, V, VI from your March Setup screenshot
         val presetXList = floatArrayOf(0.095f, 0.212f, 0.330f, 0.448f, 0.565f, 0.682f)
         val presetIndex = (currentAutoPreset - 1).coerceIn(0, 5)
         val targetX = presetXList[presetIndex]
-        val targetY = 0.122f // Center of the Preset I-VI circles
+        val targetY = 0.122f
 
-        // Step 1: Tap Preset Circle (I - VI)
+        updateStatus("Preset #$currentAutoPreset")
         tapPercent(targetX, targetY)
 
-        // Step 2: Wait 1.0s for General & Troops to load, then tap "March" button
         handler.postDelayed({
-            tapPercent(0.77f, 0.965f) // Bottom-right "March" button
+            tapPercent(0.77f, 0.965f)
             dailyMarchCount++
             counterTextView?.text = "Marches: $dailyMarchCount"
+            updateStatus("Sent #$currentAutoPreset!")
             currentAutoPreset = if (currentAutoPreset >= 6) 1 else currentAutoPreset + 1
 
-            // Cooldown before scanning next rally
             handler.postDelayed({ isBusy = false }, 3500)
         }, Random.nextLong(950, 1250))
     }
