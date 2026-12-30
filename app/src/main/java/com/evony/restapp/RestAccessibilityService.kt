@@ -189,6 +189,9 @@ class RestAccessibilityService : AccessibilityService() {
                             var foundAction = ""
 
                             for (block in visionText.textBlocks) {
+                                val blockTxt = block.text.trim().lowercase()
+                                val isAutoBlock = blockTxt.contains("auto")
+
                                 for (line in block.lines) {
                                     val txt = line.text.trim().lowercase()
                                     val box = line.boundingBox ?: continue
@@ -197,7 +200,7 @@ class RestAccessibilityService : AccessibilityService() {
                                         targetBox = box
                                         foundAction = "march"
                                         break
-                                    } else if (foundAction != "march" && (txt == "join" || txt.contains("join"))) {
+                                    } else if (foundAction != "march" && !isAutoBlock && !txt.contains("auto") && (txt == "join" || txt.contains("join"))) {
                                         targetBox = box
                                         foundAction = "join"
                                     } else if (foundAction.isEmpty() && (txt.contains("alliance war") || txt.contains("confirm") || txt.contains("reconnect"))) {
@@ -290,7 +293,8 @@ class RestAccessibilityService : AccessibilityService() {
 
             val prompt = """
                 You are playing Evony: The King's Return. Look at this screenshot (${scaledWidth}x${scaledHeight}).
-                Find the Rally icon, Join button, March button, or close/confirm button if a popup is blocking.
+                Find the Rally icon, individual rally 'Join' button, March button, or close/confirm button if a popup is blocking.
+                CRITICAL RULE: STRICTLY IGNORE and DO NOT tap any 'Auto Join' or 'Auto-Join' button or toggle.
                 Respond ONLY in JSON: {"action":"tap","x":250,"y":600} or {"action":"none"}.
             """.trimIndent()
 
