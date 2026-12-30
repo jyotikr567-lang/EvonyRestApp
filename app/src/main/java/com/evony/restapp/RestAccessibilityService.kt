@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -21,6 +22,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -47,9 +49,9 @@ class RestAccessibilityService : AccessibilityService() {
     private var autoPresetIndex = 0
     private val presetList = listOf("I", "II", "III", "IV", "V", "VI")
 
-    private var isProcessing = false
+    private var isProcessingAI = false
     private var lastMarchTime = 0L
-    private var detectedModelName: String? = null
+    private var lastAICallTime = 0L
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -211,7 +213,7 @@ class RestAccessibilityService : AccessibilityService() {
             if (isRestOn) {
                 toggleButton.text = "REST: ON"
                 toggleButton.background = createRoundedBg("#CC2E7D32", 24f)
-                statusText.text = "Thinking..."
+                statusText.text = "Hybrid Active..."
             } else {
                 toggleButton.text = "REST: OFF"
                 toggleButton.background = createRoundedBg("#CCB71C1C", 24f)
@@ -228,24 +230,121 @@ class RestAccessibilityService : AccessibilityService() {
     private fun startMainLoop() {
         handler.postDelayed(object : Runnable {
             override fun run() {
-                if (isRestOn && !isProcessing) {
+                if (isRestOn && !isProcessingAI) {
                     val now = System.currentTimeMillis()
-                    if (now - lastMarchTime < Random.nextLong(8000, 12000)) {
+                    if (now - lastMarchTime < Random.nextLong(6000, 9000)) {
                         updateStatus("Cooldown...")
                     } else {
-                        captureAndAnalyzeScreen()
+                        // Step 1: Fast Local Check (Sirf March screen aur Wrong screen ke liye, Join AI karega taaki monster filter chale)
+                        val handledLocally = tryLocalFastPostJoin()
+
+                        // Step 2: AI Vision for Monster Filtering + Join + Pop-ups + Stamina
+                        if (!handledLocally && (now - lastAICallTime >= 8500L)) {
+                            lastAICallTime = now
+                            captureAndAnalyzeScreen()
+                        }
                     }
                 }
-                handler.postDelayed(this, Random.nextLong(2500, 4000))
+                handler.postDelayed(this, Random.nextLong(1500, 2200))
             }
-        }, 2000)
+        }, 1500)
+    }
+
+    // Fast Local Action: March button dabane aur wrong screen se baahar aane ke liye
+    private fun tryLocalFastPostJoin(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val allNodes = mutableListOf<AccessibilityNodeInfo>()
+        collectNodes(root, allNodes)
+
+        // 1. Wrong Screen Check ("Join Alliance War")
+        for (node in allNodes) {
+            val txt = node.text?.toString()?.trim()?.lowercase() ?: ""
+            if (txt.contains("join alliance war")) {
+                updateStatus("Back from detail...")
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                return true
+            }
+        }
+
+        // 2. March Screen Check ("March" button)
+        for (node in allNodes) {
+            val txt = node.text?.toString()?.trim()?.lowercase() ?: ""
+            if (txt == "march") {
+                val targetPreset = getTargetPreset()
+                for (pNode in allNodes) {
+                    if (pNode.text?.toString()?.trim() == targetPreset) {
+                        val rect = Rect()
+                        pNode.getBoundsInScreen(rect)
+                        if (!rect.isEmpty) {
+                            performHumanClick(rect.centerX().toFloat(), rect.centerY().toFloat())
+                            Thread.sleep(350)
+                            break
+                        }
+                    }
+                }
+                val mRect = Rect()
+                node.getBoundsInScreen(mRect)
+                if (!mRect.isEmpty) {
+                    performHumanClick(mRect.centerX().toFloat(), mRect.centerY().toFloat())
+                    marchCount++
+                    lastMarchTime = System.currentTimeMillis()
+                    if (selectedPreset == "AUTO") autoPresetIndex++
+                    updatePanelUI()
+                    updateStatus("March Sent!")
+                    return true
+                }
+            }
+        }
+
+        return false
+    }
+
+    private fun collectNodes(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
+        if (node == null) return
+        list.add(node)
+        for (i in 0 until node.childCount) {
+            collectNodes(node.getChild(i), list)
+        }
+    }
+
+    // MainActivity.kt mein save ki gayi saari Monster Block settings ko dynamically padhta hai
+    private fun getBlockedMonstersInstruction(): String {
+        val prefs = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
+        val allEntries = prefs.all
+        val blockedItems = mutableListOf<String>()
+
+        for ((key, value) in allEntries) {
+            if (key == "gemini_api_key") continue
+            when (value) {
+                is Boolean -> {
+                    if (value) {
+                        val cleanName = key
+                            .replace("ignore_", "", ignoreCase = true)
+                            .replace("block_", "", ignoreCase = true)
+                            .replace("_", " ")
+                            .trim()
+                        if (cleanName.isNotEmpty()) {
+                            blockedItems.add(cleanName)
+                        }
+                    }
+                }
+                is String -> {
+                    if (value.isNotBlank()) {
+                        blockedItems.add(value.trim())
+                    }
+                }
+            }
+        }
+
+        return if (blockedItems.isEmpty()) {
+            "World Boss (Baphomet, Behemoth, Typhon, Bird of Hurricane, Lord of Lava)"
+        } else {
+            blockedItems.joinToString(", ")
+        }
     }
 
     private fun captureAndAnalyzeScreen() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            updateStatus("Android 11+ required")
-            return
-        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
 
         val apiKey = getApiKey()
         if (apiKey.isBlank()) {
@@ -255,8 +354,8 @@ class RestAccessibilityService : AccessibilityService() {
             return
         }
 
-        isProcessing = true
-        updateStatus("Observing AI...")
+        isProcessingAI = true
+        updateStatus("AI Checking...")
 
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
@@ -273,17 +372,16 @@ class RestAccessibilityService : AccessibilityService() {
                         if (bitmap != null) {
                             processWithGeminiAI(bitmap, apiKey)
                         } else {
-                            isProcessing = false
+                            isProcessingAI = false
                         }
                     } catch (e: Exception) {
                         Log.e("EvonyAI", "Screenshot error: ${e.message}")
-                        isProcessing = false
+                        isProcessingAI = false
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    Log.e("EvonyAI", "Capture failed: $errorCode")
-                    isProcessing = false
+                    isProcessingAI = false
                 }
             }
         )
@@ -306,52 +404,9 @@ class RestAccessibilityService : AccessibilityService() {
         return listOf("generativelanguage", "googleapis", "com").joinToString(".")
     }
 
-    // यह फंक्शन अपने आप आपकी API key के लिए सबसे सही active Gemini model ढूंढ लेगा
-    private fun findWorkingModel(apiKey: String): String {
-        detectedModelName?.let { return it }
-        try {
-            val host = getApiHost()
-            val listUrl = URL("https://$host/v1beta/models?key=${apiKey.trim()}")
-            val conn = (listUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
-            if (conn.responseCode == 200) {
-                val text = conn.inputStream.bufferedReader().use { it.readText() }
-                val models = JSONObject(text).optJSONArray("models")
-                if (models != null) {
-                    var fallbackModel: String? = null
-                    for (i in 0 until models.length()) {
-                        val m = models.getJSONObject(i)
-                        val name = m.optString("name", "") // e.g., "models/gemini-2.5-flash"
-                        val methods = m.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
-                        if (methods.contains("generateContent") && name.contains("gemini")) {
-                            if (name.contains("flash") && !name.contains("thinking") && !name.contains("image")) {
-                                detectedModelName = name
-                                return name
-                            }
-                            if (fallbackModel == null) {
-                                fallbackModel = name
-                            }
-                        }
-                    }
-                    if (fallbackModel != null) {
-                        detectedModelName = fallbackModel
-                        return fallbackModel
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("EvonyAI", "Model list error: ${e.message}")
-        }
-        return "models/gemini-2.5-flash"
-    }
-
-    private fun callGeminiModel(fullModelPath: String, apiKey: String, requestBody: String): Pair<Int, String> {
+    private fun callGeminiModel(modelName: String, apiKey: String, requestBody: String): Pair<Int, String> {
         val host = getApiHost()
-        val cleanModel = if (fullModelPath.startsWith("models/")) fullModelPath else "models/$fullModelPath"
-        val urlString = "https://$host/v1beta/$cleanModel:generateContent?key=${apiKey.trim()}"
+        val urlString = "https://$host/v1beta/models/$modelName:generateContent?key=${apiKey.trim()}"
         val url = URL(urlString)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -374,49 +429,42 @@ class RestAccessibilityService : AccessibilityService() {
         try {
             val scaledBitmap = Bitmap.createScaledBitmap(bitmap, 540, 1200, true)
             val outputStream = ByteArrayOutputStream()
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, outputStream)
+            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 70, outputStream)
             val base64Image = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
 
             val targetPreset = getTargetPreset()
+            val blockedMonsters = getBlockedMonstersInstruction()
 
             val prompt = """
-You are an intelligent visual decision-making AI for the game "Evony: The King's Return".
-Follow this strict 4-step algorithm: OBSERVE -> EVALUATE -> REASON -> ACT.
+You are an intelligent visual decision-making AI for "Evony: The King's Return".
+Follow: OBSERVE -> EVALUATE -> REASON -> ACT.
 
-CURRENT TARGET MARCH PRESET: "$targetPreset" (Roman numerals I, II, III, IV, V, or VI).
+TARGET MARCH PRESET: "$targetPreset"
+STRICTLY BLOCKED / IGNORED MONSTERS: [$blockedMonsters]
 
-STRICT RULES:
+RULES:
 1. POP-UPS & WRONG SCREENS (Highest Priority):
-   - If ANY ad, Flash Sale, pack offer, warning, daily reward, or error pop-up is blocking the screen, locate its Close Cross ('X') or top-left Back Arrow ('<') and return action "CLICK".
-   - If you are inside the Rally Details screen where the bottom button says "Join Alliance War" (and NOT the main rally list), DO NOT click "Join Alliance War". Instead, click the top-left Back Arrow ('<') to return to the Alliance War list.
+   - If ANY ad, Flash Sale, offer, warning, or error pop-up is blocking the screen, click its Close Cross ('X') or top-left Back Arrow ('<').
+   - If inside Rally Details where bottom button says "Join Alliance War", DO NOT click it; click top-left Back Arrow ('<').
 
-2. STAMINA REFILL POP-UP:
-   - If a Stamina refill pop-up appears:
-     * Look ONLY for a green "Use" button next to a Stamina item in the bag (e.g., 25, 50, or 100 Stamina). If found, click that "Use" button.
-     * STRICTLY FORBIDDEN: NEVER click any button with Gems, Buy, Purchase, or a price number.
-     * If NO "Use" button is available (only Gem purchase buttons are visible), return action "STOP_NO_STAMINA" so the bot stops safely without spending Gems.
+2. STAMINA POP-UP:
+   - If Stamina refill pop-up appears, click ONLY a green "Use" button next to a bag item (25/50/100 Stamina).
+   - NEVER click Gems, Buy, Purchase, or any price number.
+   - If no "Use" button exists (only Gem options), return action "STOP_NO_STAMINA".
 
-3. ALLIANCE WAR RALLY LIST:
-   - Look ONLY for a "Join" button next to an active rally.
-   - STRICTLY IGNORE "Auto-Join" and "Join Alliance War" buttons. Never click them.
-   - If a valid "Join" button is visible, click its center.
+3. ALLIANCE WAR RALLY LIST (Monster Filter):
+   - Inspect each visible rally's monster name and level.
+   - If a rally's monster matches ANY item in BLOCKED MONSTERS [$blockedMonsters], DO NOT click its Join button. Skip it completely.
+   - STRICTLY IGNORE "Auto-Join" and "Join Alliance War" buttons.
+   - Only for an ALLOWED rally, click its "Join" button center. If all visible rallies are blocked or none exist, return "WAIT".
 
-4. MARCH SETUP SCREEN (Troop / General Selection):
-   - If you see March Preset tabs (Roman numerals I, II, III, IV, V, VI) and a "March" button at the bottom:
-     * First, if preset "$targetPreset" is not yet highlighted/selected, click on preset "$targetPreset".
-     * Once preset "$targetPreset" is selected (or if presets aren't needed), click the "March" button and set action to "CLICK_MARCH".
+4. MARCH SETUP SCREEN:
+   - Click preset "$targetPreset" if not selected, then click "March" button and set action to "CLICK_MARCH".
 
-5. NORMALIZATION:
-   - Return X and Y coordinates normalized from 0 to 1000 (where 0,0 is top-left and 1000,1000 is bottom-right).
+5. Return normalized X, Y (0 to 1000).
 
-Respond ONLY with valid JSON in this exact format:
-{
-  "observe": "brief description of current screen",
-  "reason": "step-by-step logic for what to do and what to avoid",
-  "action": "CLICK" | "CLICK_MARCH" | "WAIT" | "STOP_NO_STAMINA",
-  "x": 500,
-  "y": 500
-}
+Return ONLY JSON:
+{"observe":"...","reason":"...","action":"CLICK"|"CLICK_MARCH"|"WAIT"|"STOP_NO_STAMINA","x":500,"y":500}
 """.trimIndent()
 
             val requestJson = JSONObject().apply {
@@ -431,12 +479,13 @@ Respond ONLY with valid JSON in this exact format:
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.1)
-                    put("response_mime_type", "application/json")
                 })
             }.toString()
 
-            val activeModel = findWorkingModel(apiKey)
-            val result = callGeminiModel(activeModel, apiKey, requestJson)
+            var result = callGeminiModel("gemini-2.5-flash-lite", apiKey, requestJson)
+            if (result.first != 200) {
+                result = callGeminiModel("gemini-2.5-flash", apiKey, requestJson)
+            }
 
             if (result.first == 200) {
                 val jsonResponse = JSONObject(result.second)
@@ -449,36 +498,43 @@ Respond ONLY with valid JSON in this exact format:
 
                 executeAIDecision(aiText)
             } else {
-                detectedModelName = null
                 Log.e("EvonyAI", "API Error (${result.first}): ${result.second}")
-                updateStatus("AI Err (${result.first})")
-                isProcessing = false
+                if (result.first == 429) {
+                    updateStatus("Quota Wait (15s)...")
+                    lastAICallTime = System.currentTimeMillis() + 10000L
+                } else {
+                    updateStatus("AI Err (${result.first})")
+                }
+                isProcessingAI = false
             }
         } catch (e: Exception) {
             Log.e("EvonyAI", "Process error: ${e.message}")
             updateStatus("Net/AI Error")
-            isProcessing = false
+            isProcessingAI = false
         }
     }
 
     private fun executeAIDecision(aiJsonText: String) {
         try {
-            val cleanJson = aiJsonText.replace("```json", "").replace("```", "").trim()
+            val startIdx = aiJsonText.indexOf('{')
+            val endIdx = aiJsonText.lastIndexOf('}')
+            if (startIdx == -1 || endIdx == -1) {
+                isProcessingAI = false
+                return
+            }
+            val cleanJson = aiJsonText.substring(startIdx, endIdx + 1)
             val decision = JSONObject(cleanJson)
 
-            val reason = decision.optString("reason", "")
             val action = decision.optString("action", "WAIT")
             val normX = decision.optInt("x", -1)
             val normY = decision.optInt("y", -1)
-
-            Log.d("EvonyAI", "Reason: $reason | Action: $action ($normX, $normY)")
 
             when (action) {
                 "STOP_NO_STAMINA" -> {
                     isRestOn = false
                     updatePanelUI()
                     updateStatus("No Bag Stamina!")
-                    isProcessing = false
+                    isProcessingAI = false
                 }
                 "CLICK", "CLICK_MARCH" -> {
                     if (normX in 1..999 && normY in 1..999) {
@@ -499,20 +555,20 @@ Respond ONLY with valid JSON in this exact format:
                             } else {
                                 updateStatus("Clicked...")
                             }
-                            isProcessing = false
-                        }, Random.nextLong(300, 700))
+                            isProcessingAI = false
+                        }, Random.nextLong(250, 550))
                     } else {
-                        isProcessing = false
+                        isProcessingAI = false
                     }
                 }
                 else -> {
-                    updateStatus("Scanning...")
-                    isProcessing = false
+                    updateStatus("Filtered / Wait")
+                    isProcessingAI = false
                 }
             }
         } catch (e: Exception) {
             Log.e("EvonyAI", "Parse error: ${e.message}")
-            isProcessing = false
+            isProcessingAI = false
         }
     }
 
@@ -529,7 +585,7 @@ Respond ONLY with valid JSON in this exact format:
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Vision controlled by AI loop
+        // Controlled by hybrid main loop
     }
 
     override fun onInterrupt() {
