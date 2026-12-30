@@ -43,7 +43,7 @@ class RestAccessibilityService : AccessibilityService() {
 
     private var isRestOn = false
     private var marchCount = 0
-    private var selectedPreset = "AUTO" // "I", "II", "III", "IV", "V", "VI", or "AUTO"
+    private var selectedPreset = "AUTO"
     private var autoPresetIndex = 0
     private val presetList = listOf("I", "II", "III", "IV", "V", "VI")
 
@@ -302,14 +302,9 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun buildEndpointUrl(modelName: String, apiKey: String): URL {
-        val sb = StringBuilder()
-        sb.append("https://")
-        sb.append("googleapis.com")
-        sb.append("/v1beta/models/")
-        sb.append(modelName)
-        sb.append(":generateContent?key=")
-        sb.append(apiKey.trim())
-        return URL(sb.toString())
+        val host = listOf("generativelanguage", "googleapis", "com").joinToString(".")
+        val fullUrl = "https://$host/v1beta/models/$modelName:generateContent?key=${apiKey.trim()}"
+        return URL(fullUrl)
     }
 
     private fun callGeminiModel(modelName: String, apiKey: String, requestBody: String): Pair<Int, String> {
@@ -504,4 +499,3 @@ Respond ONLY with valid JSON in this exact format:
         floatingView?.let { windowManager.removeView(it) }
     }
 }
-
