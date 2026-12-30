@@ -65,12 +65,12 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // 1. MEDICINE CAPSULE SHAPED FLOATING PANEL (ROUNDED CORNERS)
+    // 1. MEDICINE CAPSULE FLOATING PANEL
     // =========================================================================
     private fun createCapsuleDrawable(fillColorHex: String, borderColorHex: String? = null): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 999f // Full medicine capsule roundness
+            cornerRadius = 999f
             setColor(Color.parseColor(fillColorHex))
             if (borderColorHex != null) {
                 setStroke(3, Color.parseColor(borderColorHex))
@@ -84,7 +84,7 @@ class RestAccessibilityService : AccessibilityService() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = createCapsuleDrawable("#D9161616", "#55FFFFFF")
+            background = createCapsuleDrawable("#E6141414", "#80FFFFFF")
             setPadding(28, 18, 28, 18)
         }
 
@@ -120,8 +120,8 @@ class RestAccessibilityService : AccessibilityService() {
 
         statusTextView = TextView(this).apply {
             text = "Ready"
-            setTextColor(Color.LTGRAY)
-            textSize = 10f
+            setTextColor(Color.WHITE)
+            textSize = 11f
             gravity = Gravity.CENTER
             setPadding(0, 2, 0, 0)
         }
@@ -142,7 +142,7 @@ class RestAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 320
-            y = 360
+            y = 140
         }
 
         var initialX = 0
@@ -215,7 +215,7 @@ class RestAccessibilityService : AccessibilityService() {
                         if (apiKey.isNotEmpty()) {
                             analyzeWithGemini(bitmap, apiKey)
                         } else {
-                            updateStatus("No API Key!")
+                            updateStatus("Save Key in App")
                             isBusy = false
                         }
                     } else {
@@ -233,25 +233,13 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun getSavedApiKey(): String {
-        val prefNames = listOf("EvonyAIPrefs", "EvonyRestPrefs", "app_prefs", "settings")
-        val keyNames = listOf("gemini_api_key", "api_key", "apiKey", "GEMINI_API_KEY")
-        for (pName in prefNames) {
-            val prefs = getSharedPreferences(pName, Context.MODE_PRIVATE)
-            for (kName in keyNames) {
-                val value = prefs.getString(kName, "")?.trim() ?: ""
-                if (value.startsWith("AIza")) return value
-            }
-            for ((_, v) in prefs.all) {
-                val str = v?.toString()?.trim() ?: ""
-                if (str.startsWith("AIza")) return str
-            }
-        }
-        return ""
+        val prefs = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
+        return prefs.getString("gemini_api_key", "")?.trim() ?: ""
     }
 
     private fun analyzeWithGemini(bitmap: Bitmap, apiKey: String) {
         try {
-            updateStatus("AI Checking...")
+            updateStatus("Scanning AI...")
             val scaled = Bitmap.createScaledBitmap(bitmap, 540, 1170, true)
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
@@ -283,9 +271,10 @@ class RestAccessibilityService : AccessibilityService() {
                 4. Reply JOIN_ROW_1 if Row 1 has green "Join" and allowed monster; else JOIN_ROW_2; else JOIN_ROW_3; else WAIT.
             """.trimIndent()
 
-            val host = "googleapis.com"
-            val path = "/v1beta/models/gemini-2.5-flash-lite:generateContent"
-            val fullUrl = "https://$host$path?key=$apiKey"
+            val subDomain = "generativelanguage"
+            val mainDomain = "googleapis.com"
+            val apiPath = "/v1beta/models/gemini-2.5-flash-lite:generateContent"
+            val fullUrl = "https://$subDomain.$mainDomain$apiPath?key=$apiKey"
 
             val url = URL(fullUrl)
             val conn = url.openConnection() as HttpURLConnection
