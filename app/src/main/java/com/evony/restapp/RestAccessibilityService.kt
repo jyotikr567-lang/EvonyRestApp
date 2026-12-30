@@ -29,6 +29,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.random.Random
@@ -43,12 +46,17 @@ class RestAccessibilityService : AccessibilityService() {
     private var isRunning = false
     private lateinit var toggleButton: TextView
     private lateinit var presetButton: TextView
+    private lateinit var counterButton: TextView
     private lateinit var controlPanel: LinearLayout
 
-    // 0 = Auto Rotate (1..6), 1..6 = Fixed Preset 1..6, 7 = Default (no preset tap)
+    // 0 = Auto Rotate (I..VI), 1..6 = Fixed Preset I..VI, 7 = Default (no preset tap)
     private var presetMode = 0
     private var autoPresetSlot = 1
     private var presetTappedForCurrentMarch = false
+
+    // Daily March Counter & Rest Session Timer
+    private var dailyMarchCount = 0
+    private var restStartTimeMs = 0L
 
     private var idleCycles = 0
     private var isProcessing = false
@@ -56,13 +64,84 @@ class RestAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        loadDailyCounter()
         setupControlPanel()
+    }
+
+    private fun getTodayDateString(): String {
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+
+    private fun loadDailyCounter() {
+        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
+        val savedDate = prefs.getString("counter_date", "") ?: ""
+        val today = getTodayDateString()
+        if (savedDate == today) {
+            dailyMarchCount = prefs.getInt("march_count", 0)
+        } else {
+            dailyMarchCount = 0
+            prefs.edit()
+                .putString("counter_date", today)
+                .putInt("march_count", 0)
+                .apply()
+        }
+    }
+
+    private fun incrementDailyCounter() {
+        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
+        val savedDate = prefs.getString("counter_date", "") ?: ""
+        val today = getTodayDateString()
+        if (savedDate != today) {
+            dailyMarchCount = 1
+        } else {
+            dailyMarchCount++
+        }
+        prefs.edit()
+            .putString("counter_date", today)
+            .putInt("march_count", dailyMarchCount)
+            .apply()
+        mainHandler.post { updateCounterText() }
+    }
+
+    private fun resetDailyCounter() {
+        dailyMarchCount = 0
+        getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
+            .edit()
+            .putString("counter_date", getTodayDateString())
+            .putInt("march_count", 0)
+            .apply()
+        updateCounterText()
+    }
+
+    private fun formatRestDuration(): String {
+        if (!isRunning || restStartTimeMs == 0L) return ""
+        val elapsedSec = (System.currentTimeMillis() - restStartTimeMs) / 1000L
+        val mins = elapsedSec / 60L
+        val hrs = mins / 60L
+        val remMins = mins % 60L
+        return if (hrs > 0) " (${hrs}h ${remMins}m)" else " (${mins}m)"
+    }
+
+    private fun updateCounterText() {
+        if (!::counterButton.isInitialized) return
+        // Check if day changed while service was running
+        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
+        val savedDate = prefs.getString("counter_date", "") ?: ""
+        val today = getTodayDateString()
+        if (savedDate.isNotEmpty() && savedDate != today) {
+            dailyMarchCount = 0
+            prefs.edit()
+                .putString("counter_date", today)
+                .putInt("march_count", 0)
+                .apply()
+        }
+        counterButton.text = "M: $dailyMarchCount${formatRestDuration()}"
     }
 
     private fun setupControlPanel() {
         controlPanel = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(14, 10, 14, 10)
+            setPadding(12, 10, 12, 10)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#CC1A1A1A"))
                 cornerRadius = 30f
@@ -73,8 +152,8 @@ class RestAccessibilityService : AccessibilityService() {
         toggleButton = TextView(this).apply {
             text = "REST: OFF"
             setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(22, 12, 22, 12)
+            textSize = 13f
+            setPadding(18, 10, 18, 10)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#D32F2F"))
                 cornerRadius = 20f
@@ -87,8 +166,8 @@ class RestAccessibilityService : AccessibilityService() {
         presetButton = TextView(this).apply {
             text = "P: AUTO (1)"
             setTextColor(Color.WHITE)
-            textSize = 14f
-            setPadding(20, 12, 20, 12)
+            textSize = 13f
+            setPadding(16, 10, 16, 10)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1976D2"))
                 cornerRadius = 20f
@@ -99,13 +178,32 @@ class RestAccessibilityService : AccessibilityService() {
             }
         }
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(12, 1)
+        counterButton = TextView(this).apply {
+            text = "M: $dailyMarchCount"
+            setTextColor(Color.parseColor("#FFD54F"))
+            textSize = 13f
+            setPadding(16, 10, 16, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2E2E2E"))
+                cornerRadius = 20f
+            }
+            setOnClickListener {
+                resetDailyCounter()
+            }
+        }
+
+        val spacer1 = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(10, 1)
+        }
+        val spacer2 = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(10, 1)
         }
 
         controlPanel.addView(toggleButton)
-        controlPanel.addView(spacer)
+        controlPanel.addView(spacer1)
         controlPanel.addView(presetButton)
+        controlPanel.addView(spacer2)
+        controlPanel.addView(counterButton)
 
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -115,7 +213,7 @@ class RestAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
+            x = 30
             y = 140
         }
 
@@ -137,6 +235,18 @@ class RestAccessibilityService : AccessibilityService() {
             0 -> autoPresetSlot
             in 1..6 -> presetMode
             else -> 0
+        }
+    }
+
+    private fun getRomanNumeral(slot: Int): String {
+        return when (slot) {
+            1 -> "i"
+            2 -> "ii"
+            3 -> "iii"
+            4 -> "iv"
+            5 -> "v"
+            6 -> "vi"
+            else -> ""
         }
     }
 
@@ -180,14 +290,17 @@ class RestAccessibilityService : AccessibilityService() {
         if (isRunning) {
             toggleButton.text = "REST: ON"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#388E3C"))
+            restStartTimeMs = System.currentTimeMillis()
             idleCycles = 0
             presetTappedForCurrentMarch = false
+            updateCounterText()
             scheduleNextScan(Random.nextLong(900L, 1500L))
         } else {
             toggleButton.text = "REST: OFF"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#D32F2F"))
             isProcessing = false
             presetTappedForCurrentMarch = false
+            updateCounterText()
             mainHandler.removeCallbacksAndMessages(null)
         }
     }
@@ -196,6 +309,7 @@ class RestAccessibilityService : AccessibilityService() {
         if (!isRunning) return
         mainHandler.postDelayed({
             if (isRunning && !isProcessing) {
+                updateCounterText()
                 scanScreenAndAct()
             }
         }, delayMs)
@@ -235,7 +349,9 @@ class RestAccessibilityService : AccessibilityService() {
                             var foundAction = ""
 
                             val activePreset = getActivePresetNumber()
+                            val activeRoman = getRomanNumeral(activePreset)
                             var presetBox: Rect? = null
+                            var selectPresetLabelBox: Rect? = null
 
                             for (block in visionText.textBlocks) {
                                 val blockTxt = block.text.trim().lowercase()
@@ -245,11 +361,15 @@ class RestAccessibilityService : AccessibilityService() {
                                     val txt = line.text.trim().lowercase()
                                     val box = line.boundingBox ?: continue
 
-                                    // Check if active preset number (1..6) is visible on upper part of March screen
+                                    // Anchor text "Select a Preset" directly below the 8 circular preset slots
+                                    if (txt.contains("select a preset") || txt.contains("select preset")) {
+                                        selectPresetLabelBox = box
+                                    }
+
+                                    // Direct OCR match for Roman numeral (I, II, III, IV, V, VI) in top preset bar
                                     if (activePreset in 1..6 &&
-                                        txt == activePreset.toString() &&
-                                        box.top < bitmap.height * 0.35f &&
-                                        box.left < bitmap.width * 0.65f
+                                        txt == activeRoman &&
+                                        box.top < bitmap.height * 0.25f
                                     ) {
                                         presetBox = box
                                     }
@@ -270,32 +390,38 @@ class RestAccessibilityService : AccessibilityService() {
                             if (targetBox != null) {
                                 idleCycles = 0
 
-                                // Tap Preset (1..6) before tapping March
+                                // Tap Preset (I..VI) before tapping March
                                 if (foundAction == "march" && activePreset in 1..6 && !presetTappedForCurrentMarch) {
                                     presetTappedForCurrentMarch = true
                                     val tapX: Float
                                     val tapY: Float
 
                                     if (presetBox != null) {
-                                        tapX = presetBox.exactCenterX() + Random.nextInt(-6, 7)
-                                        tapY = presetBox.exactCenterY() + Random.nextInt(-6, 7)
+                                        tapX = presetBox.exactCenterX() + Random.nextInt(-5, 6)
+                                        tapY = presetBox.exactCenterY() + Random.nextInt(-5, 6)
                                     } else {
-                                        // Fallback coordinates for Preset 1..6 bar on top-left
-                                        val startX = bitmap.width * 0.08f
-                                        val stepX = bitmap.width * 0.065f
-                                        tapX = startX + (activePreset - 1) * stepX + Random.nextInt(-5, 6)
-                                        tapY = bitmap.height * 0.16f + Random.nextInt(-5, 6)
+                                        // Dynamic universal calculation anchored to "Select a Preset" label
+                                        val firstSlotX = bitmap.width * 0.088f
+                                        val slotSpacing = bitmap.width * 0.118f
+                                        tapX = firstSlotX + (activePreset - 1) * slotSpacing + Random.nextInt(-6, 7)
+
+                                        tapY = if (selectPresetLabelBox != null) {
+                                            (selectPresetLabelBox.top - bitmap.height * 0.032f) + Random.nextInt(-5, 6)
+                                        } else {
+                                            bitmap.height * 0.125f + Random.nextInt(-5, 6)
+                                        }
                                     }
 
                                     performHumanClick(tapX, tapY)
                                     bitmap.recycle()
                                     isProcessing = false
-                                    scheduleNextScan(Random.nextLong(800L, 1300L))
+                                    scheduleNextScan(Random.nextLong(850L, 1350L))
                                     return@addOnSuccessListener
                                 }
 
                                 if (foundAction == "march") {
                                     presetTappedForCurrentMarch = false
+                                    incrementDailyCounter()
                                     // Rotate to next preset (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1) in Auto mode
                                     if (presetMode == 0) {
                                         autoPresetSlot = if (autoPresetSlot >= 6) 1 else autoPresetSlot + 1
@@ -465,3 +591,4 @@ class RestAccessibilityService : AccessibilityService() {
         }
     }
 }
+
