@@ -1,4 +1,4 @@
-package com.example.evonyrestapp // <-- इसे अपने ऐप के असली package name से मिला लें
+package com.evony.restapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
@@ -10,6 +10,7 @@ import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
@@ -19,7 +20,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONArray
@@ -83,7 +83,7 @@ class RestAccessibilityService : AccessibilityService() {
             textSize = 14f
             gravity = Gravity.CENTER
             setBackgroundColor(Color.parseColor("#B71C1C"))
-            setPadding(20, 10, 20, 10)
+            setPadding(24, 12, 24, 12)
             setOnClickListener {
                 isRestOn = !isRestOn
                 updatePanelUI()
@@ -106,7 +106,7 @@ class RestAccessibilityService : AccessibilityService() {
             setPadding(0, 0, 0, 8)
         }
 
-        // March Presets Row (I to VI + A for Auto)
+        // March Presets Row (A for Auto + I to VI)
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -134,10 +134,16 @@ class RestAccessibilityService : AccessibilityService() {
         layout.addView(statusText)
         layout.addView(presetRow)
 
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -145,7 +151,6 @@ class RestAccessibilityService : AccessibilityService() {
             y = 120
         }
 
-        // Dragging support for floating panel
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -206,14 +211,12 @@ class RestAccessibilityService : AccessibilityService() {
             override fun run() {
                 if (isRestOn && !isProcessing) {
                     val now = System.currentTimeMillis()
-                    // March भेजने के बाद 8 से 12 सेकंड का इंसानी कूलडाउन
                     if (now - lastMarchTime < Random.nextLong(8000, 12000)) {
                         updateStatus("Cooldown...")
                     } else {
                         captureAndAnalyzeScreen()
                     }
                 }
-                // हर 2.5 से 4.0 सेकंड में अगला स्कैन
                 handler.postDelayed(this, Random.nextLong(2500, 4000))
             }
         }, 2000)
@@ -268,19 +271,13 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun getApiKey(): String {
-        // आपके MainActivity में जिस SharedPreferences नाम से API key सेव है, उसे यहाँ चेक करें
-        val prefs1 = getSharedPreferences("EvonyRestPrefs", Context.MODE_PRIVATE)
-        val key1 = prefs1.getString("gemini_api_key", "") ?: ""
-        if (key1.isNotBlank()) return key1
-
-        val prefs2 = getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        return prefs2.getString("api_key", "") ?: ""
+        val prefs = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
+        return prefs.getString("gemini_api_key", "") ?: ""
     }
 
     private fun getTargetPreset(): String {
         return if (selectedPreset == "AUTO") {
-            val p = presetList[autoPresetIndex % presetList.size]
-            p
+            presetList[autoPresetIndex % presetList.size]
         } else {
             selectedPreset
         }
@@ -288,7 +285,6 @@ class RestAccessibilityService : AccessibilityService() {
 
     private fun processWithGeminiAI(bitmap: Bitmap, apiKey: String) {
         try {
-            // इमेज को थोड़ा छोटा करें ताकि तेज़ और सटीक प्रोसेसिंग हो
             val scaledBitmap = Bitmap.createScaledBitmap(bitmap, 540, 1200, true)
             val outputStream = ByteArrayOutputStream()
             scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 75, outputStream)
@@ -352,7 +348,8 @@ Respond ONLY with valid JSON in this exact format:
                 })
             }
 
-            val url = URL("https://googleapis.com")
+            val endpoint = "https://googleapis.com"
+            val url = URL(endpoint)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
@@ -411,7 +408,6 @@ Respond ONLY with valid JSON in this exact format:
                         val realX = (normX / 1000f) * screenWidth
                         val realY = (normY / 1000f) * screenHeight
 
-                        // इंसानी रिएक्शन टाइम (300ms से 700ms रुक कर क्लिक)
                         handler.postDelayed({
                             performHumanClick(realX, realY)
 
@@ -444,7 +440,6 @@ Respond ONLY with valid JSON in this exact format:
     }
 
     private fun performHumanClick(x: Float, y: Float) {
-        // सटीक लेकिन हल्का इंसानी वेरिएशन (±4 पिक्सल)
         val jitterX = (x + Random.nextInt(-4, 5)).coerceIn(1f, screenWidth - 1f)
         val jitterY = (y + Random.nextInt(-4, 5)).coerceIn(1f, screenHeight - 1f)
 
@@ -457,7 +452,7 @@ Respond ONLY with valid JSON in this exact format:
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // सारा विज़न कंट्रोल AI लूप से चल रहा है
+        // Vision controlled by AI loop
     }
 
     override fun onInterrupt() {
