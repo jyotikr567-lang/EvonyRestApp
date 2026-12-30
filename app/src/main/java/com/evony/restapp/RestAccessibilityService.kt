@@ -49,6 +49,7 @@ class RestAccessibilityService : AccessibilityService() {
 
     private var isProcessing = false
     private var lastMarchTime = 0L
+    private var detectedModelName: String? = null
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
 
@@ -301,14 +302,57 @@ class RestAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun buildEndpointUrl(modelName: String, apiKey: String): URL {
-        val host = listOf("generativelanguage", "googleapis", "com").joinToString(".")
-        val fullUrl = "https://$host/v1beta/models/$modelName:generateContent?key=${apiKey.trim()}"
-        return URL(fullUrl)
+    private fun getApiHost(): String {
+        return listOf("generativelanguage", "googleapis", "com").joinToString(".")
     }
 
-    private fun callGeminiModel(modelName: String, apiKey: String, requestBody: String): Pair<Int, String> {
-        val url = buildEndpointUrl(modelName, apiKey)
+    // यह फंक्शन अपने आप आपकी API key के लिए सबसे सही active Gemini model ढूंढ लेगा
+    private fun findWorkingModel(apiKey: String): String {
+        detectedModelName?.let { return it }
+        try {
+            val host = getApiHost()
+            val listUrl = URL("https://$host/v1beta/models?key=${apiKey.trim()}")
+            val conn = (listUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+            }
+            if (conn.responseCode == 200) {
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val models = JSONObject(text).optJSONArray("models")
+                if (models != null) {
+                    var fallbackModel: String? = null
+                    for (i in 0 until models.length()) {
+                        val m = models.getJSONObject(i)
+                        val name = m.optString("name", "") // e.g., "models/gemini-2.5-flash"
+                        val methods = m.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
+                        if (methods.contains("generateContent") && name.contains("gemini")) {
+                            if (name.contains("flash") && !name.contains("thinking") && !name.contains("image")) {
+                                detectedModelName = name
+                                return name
+                            }
+                            if (fallbackModel == null) {
+                                fallbackModel = name
+                            }
+                        }
+                    }
+                    if (fallbackModel != null) {
+                        detectedModelName = fallbackModel
+                        return fallbackModel
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("EvonyAI", "Model list error: ${e.message}")
+        }
+        return "models/gemini-2.5-flash"
+    }
+
+    private fun callGeminiModel(fullModelPath: String, apiKey: String, requestBody: String): Pair<Int, String> {
+        val host = getApiHost()
+        val cleanModel = if (fullModelPath.startsWith("models/")) fullModelPath else "models/$fullModelPath"
+        val urlString = "https://$host/v1beta/$cleanModel:generateContent?key=${apiKey.trim()}"
+        val url = URL(urlString)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
@@ -391,10 +435,8 @@ Respond ONLY with valid JSON in this exact format:
                 })
             }.toString()
 
-            var result = callGeminiModel("gemini-2.5-flash", apiKey, requestJson)
-            if (result.first == 404) {
-                result = callGeminiModel("gemini-2.0-flash", apiKey, requestJson)
-            }
+            val activeModel = findWorkingModel(apiKey)
+            val result = callGeminiModel(activeModel, apiKey, requestJson)
 
             if (result.first == 200) {
                 val jsonResponse = JSONObject(result.second)
@@ -407,6 +449,7 @@ Respond ONLY with valid JSON in this exact format:
 
                 executeAIDecision(aiText)
             } else {
+                detectedModelName = null
                 Log.e("EvonyAI", "API Error (${result.first}): ${result.second}")
                 updateStatus("AI Err (${result.first})")
                 isProcessing = false
