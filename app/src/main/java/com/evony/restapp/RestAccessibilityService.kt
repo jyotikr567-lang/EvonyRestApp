@@ -237,6 +237,25 @@ class RestAccessibilityService : AccessibilityService() {
         return prefs.getString("gemini_api_key", "")?.trim() ?: ""
     }
 
+    private fun callGeminiModel(modelName: String, apiKey: String, bodyJson: String): Pair<Int, String> {
+        val subDomain = "generativelanguage"
+        val mainDomain = "googleapis.com"
+        val fullUrl = "https://$subDomain.$mainDomain/v1beta/models/$modelName:generateContent?key=$apiKey"
+
+        val url = URL(fullUrl)
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.connectTimeout = 10000
+        conn.readTimeout = 10000
+        conn.doOutput = true
+
+        conn.outputStream.use { it.write(bodyJson.toByteArray()) }
+        val code = conn.responseCode
+        val text = if (code == 200) conn.inputStream.bufferedReader().readText() else ""
+        return Pair(code, text)
+    }
+
     private fun analyzeWithGemini(bitmap: Bitmap, apiKey: String) {
         try {
             updateStatus("Scanning AI...")
@@ -271,20 +290,7 @@ class RestAccessibilityService : AccessibilityService() {
                 4. Reply JOIN_ROW_1 if Row 1 has green "Join" and allowed monster; else JOIN_ROW_2; else JOIN_ROW_3; else WAIT.
             """.trimIndent()
 
-            val subDomain = "generativelanguage"
-            val mainDomain = "googleapis.com"
-            val apiPath = "/v1beta/models/gemini-2.5-flash-lite:generateContent"
-            val fullUrl = "https://$subDomain.$mainDomain$apiPath?key=$apiKey"
-
-            val url = URL(fullUrl)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.requestMethod = "POST"
-            conn.setRequestProperty("Content-Type", "application/json")
-            conn.connectTimeout = 10000
-            conn.readTimeout = 10000
-            conn.doOutput = true
-
-            val body = JSONObject().apply {
+            val bodyJson = JSONObject().apply {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("parts", JSONArray()
                         .put(JSONObject().put("text", prompt))
@@ -294,18 +300,28 @@ class RestAccessibilityService : AccessibilityService() {
                         }))
                     )
                 }))
+            }.toString()
+
+            // Try active 2026 Gemini models automatically so 404 never blocks it
+            val modelsToTry = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash")
+            var finalCode = 0
+            var responseText = ""
+
+            for (model in modelsToTry) {
+                val (code, text) = callGeminiModel(model, apiKey, bodyJson)
+                finalCode = code
+                if (code == 200) {
+                    responseText = text
+                    break
+                }
             }
 
-            conn.outputStream.use { it.write(body.toString().toByteArray()) }
-
-            val code = conn.responseCode
-            if (code != 200) {
-                updateStatus("API Err: $code")
+            if (finalCode != 200) {
+                updateStatus("API Err: $finalCode")
                 isBusy = false
                 return
             }
 
-            val responseText = conn.inputStream.bufferedReader().readText()
             val decision = JSONObject(responseText)
                 .getJSONArray("candidates").getJSONObject(0)
                 .getJSONObject("content").getJSONArray("parts")
