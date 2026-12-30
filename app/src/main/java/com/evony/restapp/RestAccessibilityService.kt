@@ -50,21 +50,15 @@ class RestAccessibilityService : AccessibilityService() {
     private var screenWidth = 1080
     private var screenHeight = 2400
 
-    // Sirf aapke bataye hue World Bosses, Alliance Bosses, aur Join Alliance War block hain
     private val blockedKeywords = listOf(
-        // Tags & Buttons
         "world boss",
         "alliance boss",
         "join alliance war",
         "alliance war",
-
-        // World Bosses (Aapke diye gaye exact naam)
         "behemoth king",
         "bird of hurricane",
         "thunder scorpion",
         "lord of lava",
-
-        // Alliance Bosses (Silver Lionheart Knight - All 3 levels)
         "silver lionheart knight",
         "lionheart knight",
         "obsidian",
@@ -247,15 +241,15 @@ class RestAccessibilityService : AccessibilityService() {
             override fun run() {
                 if (isRestOn && !isScanning) {
                     val now = System.currentTimeMillis()
-                    if (now - lastMarchTime < Random.nextLong(7000, 13000)) {
+                    if (now - lastMarchTime < Random.nextLong(7000, 12000)) {
                         updateStatus("Resting...")
                     } else {
                         scanScreenSafe()
                     }
                 }
-                handler.postDelayed(this, Random.nextLong(1800, 3200))
+                handler.postDelayed(this, Random.nextLong(1600, 2600))
             }
-        }, 1500)
+        }, 1200)
     }
 
     private fun collectAllNodes(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
@@ -297,7 +291,6 @@ class RestAccessibilityService : AccessibilityService() {
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         rootInActiveWindow?.let { collectAllNodes(it, nodes) }
 
-        // STRICTLY EXIT "Join Alliance War" DETAIL SCREEN
         for (n in nodes) {
             val txt = n.text?.toString()?.trim()?.lowercase() ?: ""
             if (txt.contains("join alliance war")) {
@@ -347,6 +340,14 @@ class RestAccessibilityService : AccessibilityService() {
         return (g > 95 && g > r + 25 && g > b + 35)
     }
 
+    private fun isEvonyGoldMarchButton(pixel: Int): Boolean {
+        val r = Color.red(pixel)
+        val g = Color.green(pixel)
+        val b = Color.blue(pixel)
+        // Golden/Yellow March button (Red high, Green medium-high, Blue very low)
+        return (r > 130 && g in 80..185 && b < 80 && r > b + 75)
+    }
+
     private fun isEvonyBlueButton(pixel: Int): Boolean {
         val r = Color.red(pixel)
         val g = Color.green(pixel)
@@ -369,12 +370,12 @@ class RestAccessibilityService : AccessibilityService() {
         val w = bmp.width
         val h = bmp.height
 
-        // 1. MARCH SETUP SCREEN
+        // 1. MARCH SETUP SCREEN (Bottom right GOLDEN "March" button at x ~ 76%, y ~ 95%)
         val marchX = (w * 0.76f).toInt()
-        val marchY = (h * 0.935f).toInt()
+        val marchY = (h * 0.952f).toInt()
         val marchLeftX = (w * 0.62f).toInt()
-        if (isEvonyGreenButton(bmp.getPixel(marchX, marchY)) &&
-            isEvonyGreenButton(bmp.getPixel(marchLeftX, marchY)) &&
+        if (isEvonyGoldMarchButton(bmp.getPixel(marchX, marchY)) &&
+            isEvonyGoldMarchButton(bmp.getPixel(marchLeftX, marchY)) &&
             !isEvonyGreenButton(bmp.getPixel((w * 0.25f).toInt(), marchY))
         ) {
             stuckCounter = 0
@@ -382,7 +383,7 @@ class RestAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. STAMINA POP-UP (Bag 'Use' button only, NEVER Gems)
+        // 2. STAMINA POP-UP (Bag 'Use' green button only, NEVER blue Gem buttons)
         val staminaX = (w * 0.76f).toInt()
         val staminaRows = listOf(0.42f, 0.53f, 0.64f)
         var foundBlueGemOnly = false
@@ -412,7 +413,7 @@ class RestAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 3. ALLIANCE WAR RALLY LIST (Joins all except World Boss, Alliance Boss, and Auto-Join)
+        // 3. ALLIANCE WAR RALLY LIST (Green "Join" buttons at x ~ 84%, y from 26% to 83%)
         val joinX = (w * 0.84f).toInt()
         val startY = (h * 0.26f).toInt()
         val endY = (h * 0.83f).toInt()
@@ -448,7 +449,7 @@ class RestAccessibilityService : AccessibilityService() {
 
         // 4. POP-UP / STUCK HANDLER
         stuckCounter++
-        if (stuckCounter >= 4) {
+        if (stuckCounter >= 5) {
             stuckCounter = 0
             updateStatus("Closing popup...")
             handler.postDelayed({
@@ -468,16 +469,17 @@ class RestAccessibilityService : AccessibilityService() {
             selectedPreset
         }
 
+        // Exact X positions of preset icons I to VI from screenshot
         val presetXRatio = when (target) {
-            "I" -> 0.16f
-            "II" -> 0.27f
-            "III" -> 0.38f
-            "IV" -> 0.49f
-            "V" -> 0.60f
-            "VI" -> 0.71f
-            else -> 0.16f
+            "I" -> 0.105f
+            "II" -> 0.215f
+            "III" -> 0.325f
+            "IV" -> 0.435f
+            "V" -> 0.545f
+            "VI" -> 0.655f
+            else -> 0.105f
         }
-        val presetY = h * 0.275f
+        val presetY = h * 0.142f
 
         updateStatus("Preset $target...")
         handler.postDelayed({
@@ -491,8 +493,8 @@ class RestAccessibilityService : AccessibilityService() {
                 updatePanelUI()
                 updateStatus("March Sent!")
                 isScanning = false
-            }, Random.nextLong(550, 1100))
-        }, Random.nextLong(450, 900))
+            }, Random.nextLong(550, 1050))
+        }, Random.nextLong(450, 850))
     }
 
     private fun performHumanClick(x: Float, y: Float) {
