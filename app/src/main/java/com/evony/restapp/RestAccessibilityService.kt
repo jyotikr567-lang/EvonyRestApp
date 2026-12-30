@@ -137,7 +137,7 @@ class RestAccessibilityService : AccessibilityService() {
             toggleButton.text = "REST: ON"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#388E3C"))
             idleCycles = 0
-            scheduleNextScan(500L)
+            scheduleNextScan(Random.nextLong(900L, 1500L))
         } else {
             toggleButton.text = "REST: OFF"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#D32F2F"))
@@ -172,7 +172,7 @@ class RestAccessibilityService : AccessibilityService() {
 
                     if (bitmap == null) {
                         isProcessing = false
-                        scheduleNextScan(1000L)
+                        scheduleNextScan(2500L)
                         return
                     }
 
@@ -213,21 +213,27 @@ class RestAccessibilityService : AccessibilityService() {
 
                             if (targetBox != null) {
                                 idleCycles = 0
-                                val driftX = Random.nextInt(-10, 11).toFloat()
-                                val driftY = Random.nextInt(-8, 9).toFloat()
+                                val driftX = Random.nextInt(-12, 13).toFloat()
+                                val driftY = Random.nextInt(-10, 11).toFloat()
                                 val tapX = targetBox.exactCenterX() + driftX
                                 val tapY = targetBox.exactCenterY() + driftY
 
                                 performHumanClick(tapX, tapY)
                                 bitmap.recycle()
                                 isProcessing = false
-                                scheduleNextScan(Random.nextLong(900L, 1400L))
+
+                                val nextDelay = when (foundAction) {
+                                    "march" -> Random.nextLong(8000L, 12000L)
+                                    "join" -> Random.nextLong(1400L, 2300L)
+                                    else -> Random.nextLong(2200L, 3500L)
+                                }
+                                scheduleNextScan(nextDelay)
                             } else {
                                 idleCycles++
                                 val apiKey = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
                                     .getString("gemini_api_key", "") ?: ""
 
-                                if (apiKey.isNotEmpty() && idleCycles % 6 == 0) {
+                                if (apiKey.isNotEmpty() && idleCycles % 5 == 0) {
                                     bgExecutor.execute {
                                         val coords = askGeminiForAction(apiKey, bitmap)
                                         bitmap.recycle()
@@ -236,32 +242,32 @@ class RestAccessibilityService : AccessibilityService() {
                                                 performHumanClick(coords.first, coords.second)
                                             }
                                             isProcessing = false
-                                            scheduleNextScan(1200L)
+                                            scheduleNextScan(Random.nextLong(2800L, 4200L))
                                         }
                                     }
                                 } else {
-                                    val rallyIconX = bitmap.width * 0.93f + Random.nextInt(-8, 9)
-                                    val rallyIconY = bitmap.height * 0.42f + Random.nextInt(-15, 16)
+                                    val rallyIconX = bitmap.width * 0.93f + Random.nextInt(-10, 11)
+                                    val rallyIconY = bitmap.height * 0.42f + Random.nextInt(-18, 19)
                                     bitmap.recycle()
 
-                                    if (idleCycles % 3 == 0) {
+                                    if (idleCycles % 7 == 0) {
                                         performHumanClick(rallyIconX, rallyIconY)
                                     }
                                     isProcessing = false
-                                    scheduleNextScan(Random.nextLong(1100L, 1600L))
+                                    scheduleNextScan(Random.nextLong(2500L, 4200L))
                                 }
                             }
                         }
                         .addOnFailureListener {
                             bitmap.recycle()
                             isProcessing = false
-                            scheduleNextScan(1000L)
+                            scheduleNextScan(2500L)
                         }
                 }
 
                 override fun onFailure(errorCode: Int) {
                     isProcessing = false
-                    scheduleNextScan(1000L)
+                    scheduleNextScan(2500L)
                 }
             }
         )
@@ -271,9 +277,9 @@ class RestAccessibilityService : AccessibilityService() {
         if (x < 0f || y < 0f) return
         val path = Path().apply {
             moveTo(x, y)
-            lineTo(x + Random.nextInt(-2, 3), y + Random.nextInt(-2, 3))
+            lineTo(x + Random.nextInt(-3, 4), y + Random.nextInt(-3, 4))
         }
-        val duration = Random.nextLong(75L, 136L)
+        val duration = Random.nextLong(90L, 170L)
         val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         dispatchGesture(gesture, null, null)
