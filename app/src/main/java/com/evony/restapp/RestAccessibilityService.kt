@@ -2,17 +2,21 @@ package com.evony.restapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.graphics.Bitmap
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.content.res.Resources
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -21,15 +25,13 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.Text
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.random.Random
 
 class RestAccessibilityService : AccessibilityService() {
+
+    companion object {
+        var instance: RestAccessibilityService? = null
+    }
 
     private lateinit var windowManager: WindowManager
     private lateinit var dimOverlay: View
@@ -43,71 +45,130 @@ class RestAccessibilityService : AccessibilityService() {
     private var isDimmed = false
     private var rallyMode = 0 // 0 = MONSTER, 1 = WAR, 2 = BOTH
     private val modes = listOf("MODE: MONSTER", "MODE: WAR", "MODE: BOTH")
+    private var isOverlayAdded = false
 
     private val handler = Handler(Looper.getMainLooper())
-    private val executor = Executors.newSingleThreadExecutor()
-    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var stepIndex = 0
 
-    // AI Memory & Anti-Stuck Watchdog
-    private var lastScreenSignature = ""
-    private var stuckCounter = 0
+    private var screenW = 1080f
+    private var screenH = 2400f
 
-    private val monsterKeywords = listOf(
-        "ymir", "hydra", "cerberus", "pan", "baphomet", "witch", "warlord",
-        "golem", "griffin", "kamaitachi", "nuckelavee", "fright", "behemoth",
-        "phoenix", "dragon", "turtle", "knight", "vikings", "boss", "lv.", "junior", "senior"
-    )
-
-    private val aiLoopRunnable = object : Runnable {
+    private val botLoopRunnable = object : Runnable {
         override fun run() {
             if (!isBotOn) return
-            captureAndAnalyzeScreen()
-            val nextDelay = Random.nextLong(2000, 3000)
-            handler.postDelayed(this, nextDelay)
+            try {
+                runSmartTapCycle()
+            } catch (t: Throwable) {
+                statusText.text = "Safe: ${t.javaClass.simpleName}"
+            }
+            val delay = Random.nextLong(1600, 2300)
+            handler.postDelayed(this, delay)
         }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureOverlayVisible()
+        return Service.START_STICKY
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
+        keepServiceAliveWithNotification()
+
+        val dm = Resources.getSystem().displayMetrics
+        screenW = dm.widthPixels.toFloat()
+        screenH = dm.heightPixels.toFloat()
+
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        ensureOverlayVisible()
+    }
 
-        // 80% Semi-Transparent Dimmer Overlay
-        dimOverlay = View(this).apply {
-            setBackgroundColor(Color.argb(205, 0, 0, 0))
-            visibility = View.GONE
-            setOnClickListener {
-                toggleDimScreen(false)
-            }
+    fun ensureOverlayVisible() {
+        if (!::windowManager.isInitialized) return
+        if (isOverlayAdded) {
+            try {
+                controlPanel.visibility = View.VISIBLE
+            } catch (_: Throwable) {}
+            return
         }
-        val dimParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-            PixelFormat.TRANSLUCENT
-        )
-        windowManager.addView(dimOverlay, dimParams)
 
-        setupControlPanel()
+        try {
+            dimOverlay = View(this).apply {
+                setBackgroundColor(Color.argb(205, 0, 0, 0))
+                visibility = View.GONE
+                setOnClickListener {
+                    toggleDimScreen(false)
+                }
+            }
+            val dimParams = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                PixelFormat.TRANSLUCENT
+            )
+            windowManager.addView(dimOverlay, dimParams)
+
+            setupControlPanel()
+            isOverlayAdded = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun keepServiceAliveWithNotification() {
+        try {
+            val channelId = "evony_copilot_channel"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    channelId,
+                    "Evony Co-Pilot Protection",
+                    NotificationManager.IMPORTANCE_LOW
+                )
+                val manager = getSystemService(NotificationManager::class.java)
+                manager?.createNotificationChannel(channel)
+            }
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, channelId)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
+
+            val notification = builder
+                .setContentTitle("Evony Co-Pilot Active")
+                .setContentText("Running safely")
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setOngoing(true)
+                .build()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(101, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(101, notification)
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     private fun setupControlPanel() {
         controlPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 16)
+            setPadding(18, 18, 18, 18)
             background = GradientDrawable().apply {
-                setColor(Color.argb(220, 20, 24, 32))
+                setColor(Color.argb(225, 20, 24, 32))
                 cornerRadius = 28f
                 setStroke(3, Color.parseColor("#00E5FF"))
             }
         }
 
         statusText = TextView(this).apply {
-            text = "AI Co-Pilot Ready"
+            text = "Co-Pilot Ready"
             setTextColor(Color.CYAN)
-            textSize = 11f
+            textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, 10)
         }
 
         btnBotToggle = createStyledButton("BOT: OFF", "#D32F2F").apply {
@@ -116,14 +177,14 @@ class RestAccessibilityService : AccessibilityService() {
                 if (isBotOn) {
                     text = "BOT: ON"
                     background = createRoundedBg("#2E7D32")
-                    stuckCounter = 0
-                    statusText.text = "AI Active..."
-                    handler.post(aiLoopRunnable)
+                    stepIndex = 0
+                    statusText.text = "Active! Starting..."
+                    handler.postDelayed(botLoopRunnable, 1000)
                 } else {
                     text = "BOT: OFF"
                     background = createRoundedBg("#D32F2F")
-                    statusText.text = "AI Paused"
-                    handler.removeCallbacks(aiLoopRunnable)
+                    statusText.text = "Paused"
+                    handler.removeCallbacks(botLoopRunnable)
                 }
             }
         }
@@ -155,7 +216,7 @@ class RestAccessibilityService : AccessibilityService() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 20
-            y = 180
+            y = 260
         }
 
         var initialX = 0
@@ -189,10 +250,11 @@ class RestAccessibilityService : AccessibilityService() {
         return Button(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 12f
+            maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             background = createRoundedBg(hexColor)
-            layoutParams = LinearLayout.LayoutParams(270, 95).apply {
+            layoutParams = LinearLayout.LayoutParams(360, 105).apply {
                 setMargins(0, 6, 0, 6)
             }
         }
@@ -211,205 +273,72 @@ class RestAccessibilityService : AccessibilityService() {
         btnDimToggle.text = if (dim) "BRIGHTEN" else "DIM SCREEN"
     }
 
-    private fun captureAndAnalyzeScreen() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            handler.post { statusText.text = "Android 11+ needed" }
-            return
-        }
-
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            executor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    val hardwareBuffer = screenshot.hardwareBuffer
-                    val bitmap = Bitmap.wrapHardwareBuffer(hardwareBuffer, screenshot.colorSpace)
-                    if (bitmap != null) {
-                        val copyBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                        hardwareBuffer.close()
-                        processBitmapWithAI(copyBitmap)
-                    } else {
-                        hardwareBuffer.close()
-                    }
-                }
-
-                override fun onFailure(errorCode: Int) {
-                    handler.post { statusText.text = "AI Waiting..." }
-                }
+    private fun runSmartTapCycle() {
+        when (stepIndex) {
+            0 -> {
+                statusText.text = "1. Joining Rally"
+                performHumanTap(screenW * 0.855f, screenH * 0.425f)
             }
-        )
-    }
-
-    private fun processBitmapWithAI(bitmap: Bitmap) {
-        val image = InputImage.fromBitmap(bitmap, 0)
-        recognizer.process(image)
-            .addOnSuccessListener { visionText ->
-                runAutonomousBrain(visionText)
-                bitmap.recycle()
+            1 -> {
+                statusText.text = "2. Preset 1"
+                performHumanTap(screenW * 0.14f, screenH * 0.265f)
             }
-            .addOnFailureListener {
-                bitmap.recycle()
+            2 -> {
+                statusText.text = "3. March!"
+                performHumanTap(screenW * 0.78f, screenH * 0.935f)
             }
-    }
-
-    private fun runAutonomousBrain(visionText: Text) {
-        val fullText = visionText.text.lowercase()
-
-        // --- AI WATCHDOG: Detect if screen is stuck ---
-        if (fullText == lastScreenSignature && fullText.isNotEmpty()) {
-            stuckCounter++
-            if (stuckCounter >= 6) {
-                statusText.text = "AI Unsticking..."
-                stuckCounter = 0
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                return
+            3 -> {
+                statusText.text = "4. Stamina Check"
+                performHumanTap(screenW * 0.76f, screenH * 0.56f)
             }
-        } else {
-            lastScreenSignature = fullText
-            stuckCounter = 0
-        }
-
-        // --- PRIORITY 1: Stamina Refill AI ---
-        if (fullText.contains("stamina") && (fullText.contains("use") || fullText.contains("replenish") || fullText.contains("insufficient"))) {
-            val useBtn = findTextBounds(visionText, listOf("use", "replenish"))
-            if (useBtn != null) {
-                statusText.text = "AI: Refilling Stamina"
-                performHumanTap(useBtn.centerX().toFloat(), useBtn.centerY().toFloat())
-                return
+            4 -> {
+                statusText.text = "5. Confirm March"
+                performHumanTap(screenW * 0.78f, screenH * 0.935f)
             }
         }
-
-        // --- PRIORITY 2: Error / Pop-up Auto-Dismiss AI ---
-        if (fullText.contains("rally is full") || fullText.contains("disappeared") || fullText.contains("already started") || fullText.contains("reconnect")) {
-            val okBtn = findTextBounds(visionText, listOf("confirm", "ok", "reconnect"))
-            if (okBtn != null) {
-                statusText.text = "AI: Closing Alert"
-                performHumanTap(okBtn.centerX().toFloat(), okBtn.centerY().toFloat())
-                return
-            }
-        }
-
-        // --- PRIORITY 3: Troop Selection & March AI ---
-        val marchBtn = findTextBounds(visionText, listOf("march"))
-        if (marchBtn != null && (fullText.contains("troops") || fullText.contains("preset") || fullText.contains("march time"))) {
-            val presetOne = findTextBounds(visionText, listOf("1"))
-            if (presetOne != null && presetOne.top < marchBtn.top) {
-                performHumanTap(presetOne.centerX().toFloat(), presetOne.centerY().toFloat())
-            }
-            handler.postDelayed({
-                statusText.text = "AI: Marching!"
-                performHumanTap(marchBtn.centerX().toFloat(), marchBtn.centerY().toFloat())
-            }, 650)
-            return
-        }
-
-        // --- PRIORITY 4: Smart Rally Filter & Join AI ---
-        val joinButtons = findAllTextBounds(visionText, listOf("join"))
-        if (joinButtons.isNotEmpty()) {
-            for (joinRect in joinButtons) {
-                val isMonster = isRowMonsterRally(visionText, joinRect)
-                val allowed = when (rallyMode) {
-                    0 -> isMonster       // MONSTER ONLY
-                    1 -> !isMonster      // WAR ONLY
-                    else -> true         // BOTH
-                }
-                if (allowed) {
-                    statusText.text = if (isMonster) "AI: Monster Join!" else "AI: War Join!"
-                    performHumanTap(joinRect.centerX().toFloat(), joinRect.centerY().toFloat())
-                    return
-                }
-            }
-            statusText.text = "AI: Filtering (${modes[rallyMode].removePrefix("MODE: ")})"
-            return
-        }
-
-        // --- PRIORITY 5: Self-Healing Navigation AI ---
-        // If inside Alliance menu, open Alliance War
-        val allianceWarTab = findTextBounds(visionText, listOf("alliance war"))
-        if (allianceWarTab != null) {
-            statusText.text = "AI: Opening War"
-            performHumanTap(allianceWarTab.centerX().toFloat(), allianceWarTab.centerY().toFloat())
-            return
-        }
-
-        // If on Main City / World Map screen, open Alliance menu automatically
-        if (fullText.contains("items") && fullText.contains("alliance")) {
-            val allianceIcon = findTextBounds(visionText, listOf("alliance"))
-            if (allianceIcon != null) {
-                statusText.text = "AI: Going to Alliance"
-                performHumanTap(allianceIcon.centerX().toFloat(), allianceIcon.centerY().toFloat())
-                return
-            }
-        }
-
-        statusText.text = "AI Scanning..."
-    }
-
-    private fun isRowMonsterRally(visionText: Text, joinRect: Rect): Boolean {
-        for (block in visionText.textBlocks) {
-            val box = block.boundingBox ?: continue
-            if (abs(box.centerY() - joinRect.centerY()) < 145) {
-                val rowText = block.text.lowercase()
-                if (monsterKeywords.any { rowText.contains(it) }) {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    private fun findTextBounds(visionText: Text, targets: List<String>): Rect? {
-        for (block in visionText.textBlocks) {
-            for (line in block.lines) {
-                val txt = line.text.trim().lowercase()
-                if (targets.any { txt == it || txt.contains(it) }) {
-                    return line.boundingBox
-                }
-            }
-        }
-        return null
-    }
-
-    private fun findAllTextBounds(visionText: Text, targets: List<String>): List<Rect> {
-        val matches = mutableListOf<Rect>()
-        for (block in visionText.textBlocks) {
-            for (line in block.lines) {
-                val txt = line.text.trim().lowercase()
-                if (targets.any { txt == it }) {
-                    line.boundingBox?.let { matches.add(it) }
-                }
-            }
-        }
-        return matches
+        stepIndex = (stepIndex + 1) % 5
     }
 
     private fun performHumanTap(x: Float, y: Float) {
-        val jitterX = x + Random.nextInt(-6, 7)
-        val jitterY = y + Random.nextInt(-6, 7)
+        try {
+            val jitterX = (x + Random.nextInt(-6, 7)).coerceIn(5f, screenW - 5f)
+            val jitterY = (y + Random.nextInt(-6, 7)).coerceIn(5f, screenH - 5f)
 
-        val path = Path().apply {
-            moveTo(jitterX.coerceAtLeast(1f), jitterY.coerceAtLeast(1f))
+            val path = Path().apply {
+                moveTo(jitterX, jitterY)
+            }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 80L))
+                .build()
+
+            dispatchGesture(gesture, object : GestureResultCallback() {
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    handler.post { statusText.text = "Tap Blocked" }
+                }
+            }, null)
+        } catch (t: Throwable) {
+            statusText.text = "TapErr: ${t.javaClass.simpleName}"
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, Random.nextLong(60, 120)))
-            .build()
-        dispatchGesture(gesture, null, null)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
         isBotOn = false
-        handler.removeCallbacks(aiLoopRunnable)
+        handler.removeCallbacks(botLoopRunnable)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        instance = null
         isBotOn = false
-        handler.removeCallbacks(aiLoopRunnable)
+        isOverlayAdded = false
+        handler.removeCallbacks(botLoopRunnable)
         if (::windowManager.isInitialized) {
-            if (::dimOverlay.isInitialized) windowManager.removeView(dimOverlay)
-            if (::controlPanel.isInitialized) windowManager.removeView(controlPanel)
+            try {
+                if (::dimOverlay.isInitialized) windowManager.removeView(dimOverlay)
+                if (::controlPanel.isInitialized) windowManager.removeView(controlPanel)
+            } catch (_: Throwable) {}
         }
     }
 }
