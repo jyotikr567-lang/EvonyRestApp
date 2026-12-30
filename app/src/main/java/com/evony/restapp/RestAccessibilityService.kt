@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -70,20 +71,31 @@ class RestAccessibilityService : AccessibilityService() {
         screenHeight = metrics.heightPixels
     }
 
+    private fun createRoundedBg(fillColorHex: String, radiusPx: Float, strokeColorHex: String? = null): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(Color.parseColor(fillColorHex))
+            if (strokeColorHex != null) {
+                setStroke(2, Color.parseColor(strokeColorHex))
+            }
+        }
+    }
+
     private fun createFloatingPanel() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#DD1B261B"))
+            background = createRoundedBg("#88121812", 36f, "#55FFFFFF")
             setPadding(24, 16, 24, 16)
         }
 
         toggleButton = TextView(this).apply {
             text = "REST: OFF"
             setTextColor(Color.WHITE)
-            textSize = 14f
+            textSize = 13f
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#B71C1C"))
-            setPadding(24, 12, 24, 12)
+            background = createRoundedBg("#CCB71C1C", 24f)
+            setPadding(28, 10, 28, 10)
             setOnClickListener {
                 isRestOn = !isRestOn
                 updatePanelUI()
@@ -93,20 +105,19 @@ class RestAccessibilityService : AccessibilityService() {
         marchesText = TextView(this).apply {
             text = "Marches: 0"
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 13f
+            textSize = 12f
             gravity = Gravity.CENTER
-            setPadding(0, 8, 0, 4)
+            setPadding(0, 6, 0, 2)
         }
 
         statusText = TextView(this).apply {
             text = "Idle..."
-            setTextColor(Color.LTGRAY)
-            textSize = 11f
+            setTextColor(Color.parseColor("#E0E0E0"))
+            textSize = 10f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 8)
+            setPadding(0, 0, 0, 6)
         }
 
-        // March Presets Row (A for Auto + I to VI)
         val presetRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -116,10 +127,17 @@ class RestAccessibilityService : AccessibilityService() {
         for (opt in options) {
             val btn = TextView(this).apply {
                 text = opt
-                textSize = 11f
+                textSize = 10f
                 setTextColor(Color.WHITE)
                 setPadding(12, 6, 12, 6)
-                setBackgroundColor(if (opt == "A") Color.parseColor("#2E7D32") else Color.parseColor("#37474F"))
+                background = createRoundedBg(if (opt == "A") "#CC2E7D32" else "#6637474F", 16f)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(3, 0, 3, 0)
+                }
+                layoutParams = lp
                 setOnClickListener {
                     selectedPreset = if (opt == "A") "AUTO" else opt
                     refreshPresetColors()
@@ -148,7 +166,7 @@ class RestAccessibilityService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 120
+            y = 110
         }
 
         var initialX = 0
@@ -183,7 +201,7 @@ class RestAccessibilityService : AccessibilityService() {
         for (btn in presetButtons) {
             val label = btn.text.toString()
             val isSelected = (label == "A" && selectedPreset == "AUTO") || (label == selectedPreset)
-            btn.setBackgroundColor(if (isSelected) Color.parseColor("#2E7D32") else Color.parseColor("#37474F"))
+            btn.background = createRoundedBg(if (isSelected) "#CC2E7D32" else "#6637474F", 16f)
         }
     }
 
@@ -191,11 +209,11 @@ class RestAccessibilityService : AccessibilityService() {
         handler.post {
             if (isRestOn) {
                 toggleButton.text = "REST: ON"
-                toggleButton.setBackgroundColor(Color.parseColor("#2E7D32"))
+                toggleButton.background = createRoundedBg("#CC2E7D32", 24f)
                 statusText.text = "Thinking..."
             } else {
                 toggleButton.text = "REST: OFF"
-                toggleButton.setBackgroundColor(Color.parseColor("#B71C1C"))
+                toggleButton.background = createRoundedBg("#CCB71C1C", 24f)
                 statusText.text = "Paused"
             }
             marchesText.text = "Marches: $marchCount"
@@ -283,6 +301,36 @@ class RestAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun buildEndpointUrl(modelName: String, apiKey: String): URL {
+        val sb = StringBuilder()
+        sb.append("https://")
+        sb.append("googleapis.com")
+        sb.append("/v1beta/models/")
+        sb.append(modelName)
+        sb.append(":generateContent?key=")
+        sb.append(apiKey.trim())
+        return URL(sb.toString())
+    }
+
+    private fun callGeminiModel(modelName: String, apiKey: String, requestBody: String): Pair<Int, String> {
+        val url = buildEndpointUrl(modelName, apiKey)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            doOutput = true
+            connectTimeout = 10000
+            readTimeout = 15000
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(requestBody) }
+        val code = conn.responseCode
+        val body = if (code == 200) {
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } else {
+            conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+        }
+        return Pair(code, body)
+    }
+
     private fun processWithGeminiAI(bitmap: Bitmap, apiKey: String) {
         try {
             val scaledBitmap = Bitmap.createScaledBitmap(bitmap, 540, 1200, true)
@@ -300,7 +348,7 @@ CURRENT TARGET MARCH PRESET: "$targetPreset" (Roman numerals I, II, III, IV, V, 
 
 STRICT RULES:
 1. POP-UPS & WRONG SCREENS (Highest Priority):
-   - If ANY ad, pack offer, warning, daily reward, or error pop-up is blocking the screen, locate its Close Cross ('X') or Back Arrow ('<') and return action "CLICK".
+   - If ANY ad, Flash Sale, pack offer, warning, daily reward, or error pop-up is blocking the screen, locate its Close Cross ('X') or top-left Back Arrow ('<') and return action "CLICK".
    - If you are inside the Rally Details screen where the bottom button says "Join Alliance War" (and NOT the main rally list), DO NOT click "Join Alliance War". Instead, click the top-left Back Arrow ('<') to return to the Alliance War list.
 
 2. STAMINA REFILL POP-UP:
@@ -346,24 +394,15 @@ Respond ONLY with valid JSON in this exact format:
                     put("temperature", 0.1)
                     put("response_mime_type", "application/json")
                 })
+            }.toString()
+
+            var result = callGeminiModel("gemini-2.5-flash", apiKey, requestJson)
+            if (result.first == 404) {
+                result = callGeminiModel("gemini-2.0-flash", apiKey, requestJson)
             }
 
-            val endpoint = "https://googleapis.com"
-            val url = URL(endpoint)
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json")
-                doOutput = true
-                connectTimeout = 10000
-                readTimeout = 15000
-            }
-
-            OutputStreamWriter(conn.outputStream).use { it.write(requestJson.toString()) }
-
-            val responseCode = conn.responseCode
-            if (responseCode == 200) {
-                val responseText = conn.inputStream.bufferedReader().use { it.readText() }
-                val jsonResponse = JSONObject(responseText)
+            if (result.first == 200) {
+                val jsonResponse = JSONObject(result.second)
                 val aiText = jsonResponse.getJSONArray("candidates")
                     .getJSONObject(0)
                     .getJSONObject("content")
@@ -373,8 +412,8 @@ Respond ONLY with valid JSON in this exact format:
 
                 executeAIDecision(aiText)
             } else {
-                Log.e("EvonyAI", "API Error: $responseCode")
-                updateStatus("AI Busy ($responseCode)")
+                Log.e("EvonyAI", "API Error (${result.first}): ${result.second}")
+                updateStatus("AI Err (${result.first})")
                 isProcessing = false
             }
         } catch (e: Exception) {
@@ -465,3 +504,4 @@ Respond ONLY with valid JSON in this exact format:
         floatingView?.let { windowManager.removeView(it) }
     }
 }
+
