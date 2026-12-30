@@ -1,594 +1,380 @@
-package com.evony.restapp
+package com.example.evonyrestapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Base64
-import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.concurrent.Executors
-import kotlin.math.abs
 import kotlin.random.Random
 
 class RestAccessibilityService : AccessibilityService() {
 
-    private lateinit var windowManager: WindowManager
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val bgExecutor = Executors.newSingleThreadExecutor()
-    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var windowManager: WindowManager? = null
+    private var floatingView: View? = null
 
     private var isRunning = false
-    private lateinit var toggleButton: TextView
-    private lateinit var presetButton: TextView
-    private lateinit var counterButton: TextView
-    private lateinit var controlPanel: LinearLayout
-
-    // 0 = Auto Rotate (I..VI), 1..6 = Fixed Preset I..VI, 7 = Default (no preset tap)
-    private var presetMode = 0
-    private var autoPresetSlot = 1
-    private var presetTappedForCurrentMarch = false
-
-    // Daily March Counter & Rest Session Timer
+    private var currentAutoPreset = 1 // Automatically rotates 1 -> 2 -> 3 -> 4 -> 5 -> 6
     private var dailyMarchCount = 0
-    private var restStartTimeMs = 0L
 
-    private var idleCycles = 0
-    private var isProcessing = false
+    private val handler = Handler(Looper.getMainLooper())
+    private var counterTextView: TextView? = null
+    private var toggleButton: Button? = null
+
+    private var isProcessingAction = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        loadDailyCounter()
-        setupControlPanel()
+        setupFloatingPanel()
+        startScanLoop()
     }
 
-    private fun getTodayDateString(): String {
-        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Human-speed loop handles screen scanning safely
     }
 
-    private fun loadDailyCounter() {
-        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
-        val savedDate = prefs.getString("counter_date", "") ?: ""
-        val today = getTodayDateString()
-        if (savedDate == today) {
-            dailyMarchCount = prefs.getInt("march_count", 0)
-        } else {
-            dailyMarchCount = 0
-            prefs.edit()
-                .putString("counter_date", today)
-                .putInt("march_count", 0)
-                .apply()
-        }
+    override fun onInterrupt() {
+        isRunning = false
     }
 
-    private fun incrementDailyCounter() {
-        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
-        val savedDate = prefs.getString("counter_date", "") ?: ""
-        val today = getTodayDateString()
-        if (savedDate != today) {
-            dailyMarchCount = 1
-        } else {
-            dailyMarchCount++
-        }
-        prefs.edit()
-            .putString("counter_date", today)
-            .putInt("march_count", dailyMarchCount)
-            .apply()
-        mainHandler.post { updateCounterText() }
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        floatingView?.let { windowManager?.removeView(it) }
     }
 
-    private fun resetDailyCounter() {
-        dailyMarchCount = 0
-        getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
-            .edit()
-            .putString("counter_date", getTodayDateString())
-            .putInt("march_count", 0)
-            .apply()
-        updateCounterText()
-    }
+    // =========================================================================
+    // 1. COMPACT FLOATING PANEL (SIRF 1 ON/OFF BUTTON + MARCH COUNTER)
+    // =========================================================================
+    private fun setupFloatingPanel() {
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
-    private fun formatRestDuration(): String {
-        if (!isRunning || restStartTimeMs == 0L) return ""
-        val elapsedSec = (System.currentTimeMillis() - restStartTimeMs) / 1000L
-        val mins = elapsedSec / 60L
-        val hrs = mins / 60L
-        val remMins = mins % 60L
-        return if (hrs > 0) " (${hrs}h ${remMins}m)" else " (${mins}m)"
-    }
-
-    private fun updateCounterText() {
-        if (!::counterButton.isInitialized) return
-        // Check if day changed while service was running
-        val prefs = getSharedPreferences("EvonyRestStats", Context.MODE_PRIVATE)
-        val savedDate = prefs.getString("counter_date", "") ?: ""
-        val today = getTodayDateString()
-        if (savedDate.isNotEmpty() && savedDate != today) {
-            dailyMarchCount = 0
-            prefs.edit()
-                .putString("counter_date", today)
-                .putInt("march_count", 0)
-                .apply()
-        }
-        counterButton.text = "M: $dailyMarchCount${formatRestDuration()}"
-    }
-
-    private fun setupControlPanel() {
-        controlPanel = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(12, 10, 12, 10)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC1A1A1A"))
-                cornerRadius = 30f
-                setStroke(2, Color.parseColor("#444444"))
-            }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.parseColor("#CC1A1A1A"))
+            setPadding(20, 14, 20, 14)
         }
 
-        toggleButton = TextView(this).apply {
+        toggleButton = Button(this).apply {
             text = "REST: OFF"
             setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#B71C1C"))
             textSize = 13f
-            setPadding(18, 10, 18, 10)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D32F2F"))
-                cornerRadius = 20f
-            }
             setOnClickListener {
-                toggleRunningState()
+                isRunning = !isRunning
+                if (isRunning) {
+                    text = "REST: ON"
+                    setBackgroundColor(Color.parseColor("#1B5E20"))
+                } else {
+                    text = "REST: OFF"
+                    setBackgroundColor(Color.parseColor("#B71C1C"))
+                }
             }
         }
 
-        presetButton = TextView(this).apply {
-            text = "P: AUTO (1)"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            setPadding(16, 10, 16, 10)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1976D2"))
-                cornerRadius = 20f
-            }
-            setOnClickListener {
-                presetMode = (presetMode + 1) % 8
-                updatePresetButtonText()
-            }
-        }
-
-        counterButton = TextView(this).apply {
-            text = "M: $dailyMarchCount"
+        counterTextView = TextView(this).apply {
+            text = "Marches: 0"
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 13f
-            setPadding(16, 10, 16, 10)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2E2E2E"))
-                cornerRadius = 20f
-            }
-            setOnClickListener {
-                resetDailyCounter()
-            }
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, 8, 0, 0)
         }
 
-        val spacer1 = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(10, 1)
-        }
-        val spacer2 = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(10, 1)
-        }
+        layout.addView(toggleButton)
+        layout.addView(counterTextView)
 
-        controlPanel.addView(toggleButton)
-        controlPanel.addView(spacer1)
-        controlPanel.addView(presetButton)
-        controlPanel.addView(spacer2)
-        controlPanel.addView(counterButton)
-
-        val panelParams = WindowManager.LayoutParams(
+        val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            else
+                WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 30
-            y = 140
+            y = 220
         }
 
-        makeDraggable(controlPanel, panelParams)
-        windowManager.addView(controlPanel, panelParams)
-    }
-
-    private fun updatePresetButtonText() {
-        if (!::presetButton.isInitialized) return
-        presetButton.text = when (presetMode) {
-            0 -> "P: AUTO ($autoPresetSlot)"
-            in 1..6 -> "P: $presetMode"
-            else -> "P: DEF"
-        }
-    }
-
-    private fun getActivePresetNumber(): Int {
-        return when (presetMode) {
-            0 -> autoPresetSlot
-            in 1..6 -> presetMode
-            else -> 0
-        }
-    }
-
-    private fun getRomanNumeral(slot: Int): String {
-        return when (slot) {
-            1 -> "i"
-            2 -> "ii"
-            3 -> "iii"
-            4 -> "iv"
-            5 -> "v"
-            6 -> "vi"
-            else -> ""
-        }
-    }
-
-    private fun makeDraggable(view: View, params: WindowManager.LayoutParams) {
+        // Draggable Floating Panel
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
-        var isMoving = false
-
-        view.setOnTouchListener { v, event ->
+        layout.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
-                    isMoving = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - initialTouchX).toInt()
-                    val dy = (event.rawY - initialTouchY).toInt()
-                    if (abs(dx) > 8 || abs(dy) > 8) isMoving = true
-                    params.x = initialX + dx
-                    params.y = initialY + dy
-                    windowManager.updateViewLayout(view, params)
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    if (!isMoving) v.performClick()
+                    params.x = initialX + (event.rawX - initialTouchX).toInt()
+                    params.y = initialY + (event.rawY - initialTouchY).toInt()
+                    windowManager?.updateViewLayout(layout, params)
                     true
                 }
                 else -> false
             }
         }
+
+        floatingView = layout
+        windowManager?.addView(floatingView, params)
     }
 
-    private fun toggleRunningState() {
-        isRunning = !isRunning
-        if (isRunning) {
-            toggleButton.text = "REST: ON"
-            (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#388E3C"))
-            restStartTimeMs = System.currentTimeMillis()
-            idleCycles = 0
-            presetTappedForCurrentMarch = false
-            updateCounterText()
-            scheduleNextScan(Random.nextLong(900L, 1500L))
-        } else {
-            toggleButton.text = "REST: OFF"
-            (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#D32F2F"))
-            isProcessing = false
-            presetTappedForCurrentMarch = false
-            updateCounterText()
-            mainHandler.removeCallbacksAndMessages(null)
-        }
-    }
+    // =========================================================================
+    // 2. MAIN HUMAN-SPEED SCANNER LOOP
+    // =========================================================================
+    private fun startScanLoop() {
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                var nextDelay = Random.nextLong(2500, 4200) // 2.5s - 4.2s normal scan
 
-    private fun scheduleNextScan(delayMs: Long) {
-        if (!isRunning) return
-        mainHandler.postDelayed({
-            if (isRunning && !isProcessing) {
-                updateCounterText()
-                scanScreenAndAct()
-            }
-        }, delayMs)
-    }
-
-    private fun scanScreenAndAct() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        isProcessing = true
-
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            mainExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    val bitmap = Bitmap.wrapHardwareBuffer(
-                        screenshot.hardwareBuffer,
-                        screenshot.colorSpace
-                    )?.copy(Bitmap.Config.ARGB_8888, false)
-                    screenshot.hardwareBuffer.close()
-
-                    if (bitmap == null) {
-                        isProcessing = false
-                        scheduleNextScan(2500L)
-                        return
+                if (isRunning && !isProcessingAction) {
+                    val root = rootInActiveWindow
+                    if (root != null) {
+                        val actionDelay = processScreen(root)
+                        if (actionDelay > 0) {
+                            nextDelay = actionDelay
+                        }
                     }
+                }
+                handler.postDelayed(this, nextDelay)
+            }
+        }, 2000)
+    }
 
-                    val image = InputImage.fromBitmap(bitmap, 0)
-                    textRecognizer.process(image)
-                        .addOnSuccessListener { visionText ->
-                            if (!isRunning) {
-                                bitmap.recycle()
-                                isProcessing = false
-                                return@addOnSuccessListener
-                            }
+    private fun processScreen(root: AccessibilityNodeInfo): Long {
+        // STEP A: March Setup Screen ("Select a Preset" aur "March" button)
+        val marchNodes = findNodesByExactText(root, "March")
+        val presetAnchor = root.findAccessibilityNodeInfosByText("Select a Preset")
 
-                            var targetBox: Rect? = null
-                            var foundAction = ""
+        if (!marchNodes.isNullOrEmpty() && !presetAnchor.isNullOrEmpty()) {
+            isProcessingAction = true
+            val presetToUse = currentAutoPreset
 
-                            val activePreset = getActivePresetNumber()
-                            val activeRoman = getRomanNumeral(activePreset)
-                            var presetBox: Rect? = null
-                            var selectPresetLabelBox: Rect? = null
+            // 1. "Select a Preset" ke THEEK UPAR wale Preset button (I - VI) par tap karein
+            val clickedPreset = clickMarchPresetAboveAnchor(presetAnchor[0], presetToUse)
 
-                            for (block in visionText.textBlocks) {
-                                val blockTxt = block.text.trim().lowercase()
-                                val isAutoBlock = blockTxt.contains("auto")
+            // 2. 0.9s - 1.35s ruk kar "March" button par click karein taaki saved general & troops load hon
+            val marchDelay = Random.nextLong(900, 1350)
+            handler.postDelayed({
+                val freshRoot = rootInActiveWindow
+                val freshMarchNodes = if (freshRoot != null) findNodesByExactText(freshRoot, "March") else marchNodes
+                if (!freshMarchNodes.isNullOrEmpty()) {
+                    clickNodeOrBounds(freshMarchNodes[0])
+                    dailyMarchCount++
+                    counterTextView?.text = "Marches: $dailyMarchCount"
 
-                                for (line in block.lines) {
-                                    val txt = line.text.trim().lowercase()
-                                    val box = line.boundingBox ?: continue
+                    // Agle march slot ke liye preset rotate karein (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1)
+                    if (clickedPreset) {
+                        currentAutoPreset = if (currentAutoPreset >= 6) 1 else currentAutoPreset + 1
+                    }
+                }
+                isProcessingAction = false
+            }, marchDelay)
 
-                                    // Anchor text "Select a Preset" directly below the 8 circular preset slots
-                                    if (txt.contains("select a preset") || txt.contains("select preset")) {
-                                        selectPresetLabelBox = box
-                                    }
+            // March bhejne ke baad 6 - 9 second ka cooldown taaki slots update ho jayein
+            return Random.nextLong(6000, 9000)
+        }
 
-                                    // Direct OCR match for Roman numeral (I, II, III, IV, V, VI) in top preset bar
-                                    if (activePreset in 1..6 &&
-                                        txt == activeRoman &&
-                                        box.top < bitmap.height * 0.25f
-                                    ) {
-                                        presetBox = box
-                                    }
+        // STEP B: Alliance War Screen par Active Rallies ko Scan Karein
+        val joinNodes = findNodesByExactText(root, "Join")
+        if (!joinNodes.isNullOrEmpty()) {
+            for (joinNode in joinNodes) {
+                val rallyContainer = getRallyCardContainer(joinNode)
+                val containerText = collectAllText(rallyContainer ?: joinNode)
 
-                                    if (txt == "march" || txt.contains("march")) {
-                                        targetBox = box
-                                        foundAction = "march"
-                                    } else if (foundAction != "march" && !isAutoBlock && !txt.contains("auto") && (txt == "join" || txt.contains("join"))) {
-                                        targetBox = box
-                                        foundAction = "join"
-                                    } else if (foundAction.isEmpty() && (txt.contains("alliance war") || txt.contains("confirm") || txt.contains("reconnect"))) {
-                                        targetBox = box
-                                        foundAction = "other"
-                                    }
-                                }
-                            }
-
-                            if (targetBox != null) {
-                                idleCycles = 0
-
-                                // Tap Preset (I..VI) before tapping March
-                                if (foundAction == "march" && activePreset in 1..6 && !presetTappedForCurrentMarch) {
-                                    presetTappedForCurrentMarch = true
-                                    val tapX: Float
-                                    val tapY: Float
-
-                                    if (presetBox != null) {
-                                        tapX = presetBox.exactCenterX() + Random.nextInt(-5, 6)
-                                        tapY = presetBox.exactCenterY() + Random.nextInt(-5, 6)
-                                    } else {
-                                        // Dynamic universal calculation anchored to "Select a Preset" label
-                                        val firstSlotX = bitmap.width * 0.088f
-                                        val slotSpacing = bitmap.width * 0.118f
-                                        tapX = firstSlotX + (activePreset - 1) * slotSpacing + Random.nextInt(-6, 7)
-
-                                        tapY = if (selectPresetLabelBox != null) {
-                                            (selectPresetLabelBox.top - bitmap.height * 0.032f) + Random.nextInt(-5, 6)
-                                        } else {
-                                            bitmap.height * 0.125f + Random.nextInt(-5, 6)
-                                        }
-                                    }
-
-                                    performHumanClick(tapX, tapY)
-                                    bitmap.recycle()
-                                    isProcessing = false
-                                    scheduleNextScan(Random.nextLong(850L, 1350L))
-                                    return@addOnSuccessListener
-                                }
-
-                                if (foundAction == "march") {
-                                    presetTappedForCurrentMarch = false
-                                    incrementDailyCounter()
-                                    // Rotate to next preset (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1) in Auto mode
-                                    if (presetMode == 0) {
-                                        autoPresetSlot = if (autoPresetSlot >= 6) 1 else autoPresetSlot + 1
-                                        mainHandler.post { updatePresetButtonText() }
-                                    }
-                                } else if (foundAction == "join") {
-                                    presetTappedForCurrentMarch = false
-                                }
-
-                                val driftX = Random.nextInt(-12, 13).toFloat()
-                                val driftY = Random.nextInt(-10, 11).toFloat()
-                                val tapX = targetBox.exactCenterX() + driftX
-                                val tapY = targetBox.exactCenterY() + driftY
-
-                                performHumanClick(tapX, tapY)
-                                bitmap.recycle()
-                                isProcessing = false
-
-                                val nextDelay = when (foundAction) {
-                                    "march" -> Random.nextLong(8000L, 12000L)
-                                    "join" -> Random.nextLong(1400L, 2300L)
-                                    else -> Random.nextLong(2200L, 3500L)
-                                }
-                                scheduleNextScan(nextDelay)
-                            } else {
-                                presetTappedForCurrentMarch = false
-                                idleCycles++
-                                val apiKey = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
-                                    .getString("gemini_api_key", "") ?: ""
-
-                                if (apiKey.isNotEmpty() && idleCycles % 5 == 0) {
-                                    bgExecutor.execute {
-                                        val coords = askGeminiForAction(apiKey, bitmap)
-                                        bitmap.recycle()
-                                        mainHandler.post {
-                                            if (isRunning && coords != null) {
-                                                performHumanClick(coords.first, coords.second)
-                                            }
-                                            isProcessing = false
-                                            scheduleNextScan(Random.nextLong(2800L, 4200L))
-                                        }
-                                    }
-                                } else {
-                                    val rallyIconX = bitmap.width * 0.93f + Random.nextInt(-10, 11)
-                                    val rallyIconY = bitmap.height * 0.42f + Random.nextInt(-18, 19)
-                                    bitmap.recycle()
-
-                                    if (idleCycles % 7 == 0) {
-                                        performHumanClick(rallyIconX, rallyIconY)
-                                    }
-                                    isProcessing = false
-                                    scheduleNextScan(Random.nextLong(2500L, 4200L))
-                                }
-                            }
-                        }
-                        .addOnFailureListener {
-                            bitmap.recycle()
-                            isProcessing = false
-                            scheduleNextScan(2500L)
-                        }
+                // "Auto Join" / "Auto-Join" button ko strictly ignore karein
+                if (isAutoJoinButton(containerText)) {
+                    continue
                 }
 
-                override fun onFailure(errorCode: Int) {
-                    isProcessing = false
-                    scheduleNextScan(2500L)
+                // Monster & Level Filter check karein
+                if (shouldJoinRally(containerText)) {
+                    clickNodeOrBounds(joinNode)
+                    // Join click karne ke baad March setup screen khulne ke liye 1.8s - 2.4s wait
+                    return Random.nextLong(1800, 2400)
                 }
             }
+        }
+
+        return 0L
+    }
+
+    // =========================================================================
+    // 3. FIXED MARCH PRESET SELECTOR (TAPS ABOVE "Select a Preset")
+    // =========================================================================
+    private fun clickMarchPresetAboveAnchor(anchorNode: AccessibilityNodeInfo, presetIndex: Int): Boolean {
+        if (presetIndex !in 1..6) return false
+
+        val anchorRect = Rect()
+        anchorNode.getBoundsInScreen(anchorRect)
+        if (anchorRect.isEmpty) return false
+
+        // Preset buttons (I, II, III, IV, V, VI) "Select a Preset" text ke THEEK UPAR hote hain
+        val buttonRowY = anchorRect.top - (anchorRect.height() * 1.45f)
+
+        // Screen width ke hisaab se 6 preset slots ki horizontal position
+        val screenWidth = resources.displayMetrics.widthPixels.toFloat()
+        val startX = screenWidth * 0.21f
+        val endX = screenWidth * 0.79f
+        val stepX = (endX - startX) / 5f
+
+        val targetX = startX + (presetIndex - 1) * stepX
+        return performTap(targetX, buttonRowY)
+    }
+
+    // =========================================================================
+    // 4. COMPLETE MONSTER & LEVEL FILTER (ALL YOUR FINAL RULES)
+    // =========================================================================
+    private fun shouldJoinRally(rawText: String): Boolean {
+        val text = rawText.lowercase()
+
+        // 1. World Bosses, Alliance Bosses & Manual-Only Monsters (Strictly Skip)
+        val manualOnlyBosses = listOf(
+            // World Bosses
+            "behemoth king", "bird of hurricane", "thunder scorpion", "lord of lava",
+            "fire lord", "scorpion king", "elephant king",
+            // Alliance Bosses (Summoned + Silver/Bronze/Golden Lionheart Knights)
+            "three", "airavata", "chimera", "lionheart",
+            // Unchecked in screenshots
+            "outlander elites", "fenrir"
         )
-    }
+        if (manualOnlyBosses.any { text.contains(it) }) return false
 
-    private fun performHumanClick(x: Float, y: Float) {
-        if (x < 0f || y < 0f) return
-        val path = Path().apply {
-            moveTo(x, y)
-            lineTo(x + Random.nextInt(-3, 4), y + Random.nextInt(-3, 4))
-        }
-        val duration = Random.nextLong(90L, 170L)
-        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
-    }
+        // Rally text se Level number nikalna (e.g., "Lv5", "Lv14", "Lv35")
+        val levelMatch = Regex("""lv\.?\s*(\d+)""").find(text)
+        val level = levelMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
-    private fun askGeminiForAction(apiKey: String, bitmap: Bitmap): Pair<Float, Float>? {
-        return try {
-            val scaledWidth = 540
-            val ratio = scaledWidth.toFloat() / bitmap.width
-            val scaledHeight = (bitmap.height * ratio).toInt()
-            val scaledBitmap = Bitmap.createScaledBitmap(bitmap, scaledWidth, scaledHeight, true)
+        // 2. Normal Bosses (Terminator B1-B23: Sirf Lv14 se Lv23 tak join, B1-B13 skip)
+        val lowNormalBosses = listOf(
+            "zombie", "redcap", "centaur", "skeleton dragon", "werewolf",
+            "manticore", "yasha", "peryton", "minotaur", "griffin",
+            "ifrit", "kamaitachi", "fafnir"
+        )
+        if (lowNormalBosses.any { text.contains(it) }) return false
 
-            val outputStream = ByteArrayOutputStream()
-            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 60, outputStream)
-            scaledBitmap.recycle()
-            val base64Image = Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+        val highNormalBosses = listOf(
+            "behemoth", "phoenix", "jormungandr", "typhon", "ammit",
+            "stymphalian", "kraken", "azazel", "leviathan", "garmr"
+        )
+        if (highNormalBosses.any { text.contains(it) }) return true
 
-            val prompt = """
-                You are playing Evony: The King's Return. Look at this screenshot (${scaledWidth}x${scaledHeight}).
-                Find the Rally icon, individual rally 'Join' button, March button, or close/confirm button if a popup is blocking.
-                CRITICAL RULE: STRICTLY IGNORE and DO NOT tap any 'Auto Join' or 'Auto-Join' button or toggle.
-                Respond ONLY in JSON: {"action":"tap","x":250,"y":600} or {"action":"none"}.
-            """.trimIndent()
+        // 3. Specific Monster & Level Rules
+        return when {
+            text.contains("cerberus") -> level in 3..5
+            text.contains("ymir") -> level in 4..7
+            text.contains("hydra") -> level in 4..6
+            text.contains("pan") -> level in 4..7
+            text.contains("bayard") -> level in 4..5
+            text.contains("sphinx") -> level in 5..8
+            text.contains("nian") -> level in 5..6
+            text.contains("golem") -> level in 6..7
+            text.contains("witch") -> level in 6..7
+            text.contains("warlord") -> level in 6..7
+            text.contains("pumpkin") -> level in 7..8
 
-            val jsonBody = JSONObject().apply {
-                put("contents", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", prompt))
-                            put(JSONObject().put("inline_data", JSONObject().apply {
-                                put("mime_type", "image/jpeg")
-                                put("data", base64Image)
-                            }))
-                        })
-                    })
-                })
-            }
+            // Ye 4 Vikings (King of the Vikings, Viking Chief, Viking Berserker, Viking Icebreaker) sabhi levels/stages join honge
+            text.contains("king of the vikings") ||
+            text.contains("king of vikings") ||
+            text.contains("viking chief") ||
+            text.contains("viking berserker") ||
+            text.contains("viking icebreaker") -> true
 
-            val host = "googleapis.com"
-            val path = "/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-            val url = URL("https://$host$path")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json")
-                doOutput = true
-                connectTimeout = 8000
-                readTimeout = 8000
-            }
+            // Baaki Vikings ke sirf Hell level 30 se 50 tak join honge
+            text.contains("viking") -> text.contains("hell") && level in 30..50
 
-            conn.outputStream.use { it.write(jsonBody.toString().toByteArray()) }
-
-            if (conn.responseCode == 200) {
-                val responseText = conn.inputStream.bufferedReader().readText()
-                val textReply = JSONObject(responseText)
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-
-                val cleanJson = textReply.substringAfter("{").substringBeforeLast("}")
-                val resultObj = JSONObject("{$cleanJson}")
-                if (resultObj.optString("action") == "tap") {
-                    val rawX = resultObj.getDouble("x").toFloat() / ratio
-                    val rawY = resultObj.getDouble("y").toFloat() / ratio
-                    return Pair(rawX, rawY)
-                }
-            }
-            null
-        } catch (e: Exception) {
-            null
+            // 4. Koi bhi naya ya baaki monster aaye toh uske SABHI levels auto-join honge
+            else -> true
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
-
-    override fun onInterrupt() {
-        isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
+    // =========================================================================
+    // 5. HELPER FUNCTIONS (NODE SEARCH, AUTO-JOIN FILTER & GESTURE TAP)
+    // =========================================================================
+    private fun isAutoJoinButton(text: String): Boolean {
+        val lower = text.lowercase()
+        return lower.contains("auto join") || lower.contains("auto-join") || lower.contains("autojoin")
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        isRunning = false
-        mainHandler.removeCallbacksAndMessages(null)
-        try {
-            if (::controlPanel.isInitialized) windowManager.removeView(controlPanel)
-        } catch (_: Exception) {
+    private fun getRallyCardContainer(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = node
+        for (i in 0 until 5) {
+            val parent = current?.parent ?: break
+            val rect = Rect()
+            parent.getBoundsInScreen(rect)
+            if (rect.height() in 140..550) {
+                return parent
+            }
+            current = parent
         }
+        return node.parent
+    }
+
+    private fun collectAllText(node: AccessibilityNodeInfo?): String {
+        if (node == null) return ""
+        val sb = StringBuilder()
+        fun traverse(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            n.text?.let { sb.append(it).append(" ") }
+            n.contentDescription?.let { sb.append(it).append(" ") }
+            for (i in 0 until n.childCount) {
+                traverse(n.getChild(i))
+            }
+        }
+        traverse(node)
+        return sb.toString().trim()
+    }
+
+    private fun findNodesByExactText(root: AccessibilityNodeInfo, target: String): List<AccessibilityNodeInfo> {
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        val candidates = root.findAccessibilityNodeInfosByText(target) ?: return matches
+        for (node in candidates) {
+            val nodeText = node.text?.toString()?.trim() ?: ""
+            if (nodeText.equals(target, ignoreCase = true)) {
+                matches.add(node)
+            }
+        }
+        return matches
+    }
+
+    private fun clickNodeOrBounds(node: AccessibilityNodeInfo): Boolean {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            return performTap(rect.exactCenterX(), rect.exactCenterY())
+        }
+        return false
+    }
+
+    private fun performTap(x: Float, y: Float): Boolean {
+        if (x < 0 || y < 0) return false
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, Random.nextLong(55, 110)))
+            .build()
+        return dispatchGesture(gesture, null, null)
     }
 }
-
