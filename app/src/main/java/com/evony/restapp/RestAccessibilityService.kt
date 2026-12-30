@@ -177,7 +177,7 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     // =========================================================================
-    // 2. SCREEN CAPTURE + GEMINI AI VISION LOOP
+    // 2. UNIVERSAL SCREEN CAPTURE + AI COORDINATE & FILTER LOOP
     // =========================================================================
     private fun startMainLoop() {
         handler.postDelayed(object : Runnable {
@@ -189,7 +189,7 @@ class RestAccessibilityService : AccessibilityService() {
                         updateStatus("Need Android 11+")
                     }
                 }
-                handler.postDelayed(this, Random.nextLong(2800, 4200))
+                handler.postDelayed(this, Random.nextLong(2600, 3800))
             }
         }, 2500)
     }
@@ -264,30 +264,47 @@ class RestAccessibilityService : AccessibilityService() {
             scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
             val base64Img = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
 
+            val romanMap = mapOf(1 to "I", 2 to "II", 3 to "III", 4 to "IV", 5 to "V", 6 to "VI")
+            val targetRoman = romanMap[currentAutoPreset] ?: "I"
+
             val prompt = """
-                Analyze this Evony game screenshot and reply with ONLY ONE word from:
-                MARCH_SCREEN, JOIN_ROW_1, JOIN_ROW_2, JOIN_ROW_3, WAIT
+                Analyze this Evony game screenshot and return exact normalized coordinates (0 to 1000 scale, where 0,0 is top-left and 1000,1000 is bottom-right).
+                Reply in ONLY ONE of these exact formats:
+                MARCH px py mx my
+                JOIN jx jy
+                WAIT
 
                 Rules:
-                1. If "Select a Preset" and "March" button are visible at bottom, reply: MARCH_SCREEN
-                2. If on "Alliance War" list, check Row 1 (top), Row 2 (middle), Row 3 (bottom) for a green "Join" button (NEVER click "Auto-Join" or "Battle Logs").
-                3. ONLY join allowed monsters:
-                   - SKIP ALL World Bosses (Behemoth King, Bird of Hurricane, Thunder Scorpion, Lord of Lava, Fire Lord, Scorpion King, Elephant King)
-                   - SKIP ALL Alliance Bosses (Three, Airavata, Chimera, Silver/Bronze/Golden Lionheart Knight)
-                   - SKIP Outlander Elites, Fenrir, and Low Bosses B1-B13 (Zombie, Redcap, Centaur, Skeleton Dragon, Werewolf, Manticore, Yasha, Peryton, Minotaur, Griffin, Ifrit, Kamaitachi, Fafnir)
-                   - JOIN High Bosses B14-B23 (Behemoth, Phoenix, Jormungandr, Typhon, Ammit, Stymphalian Bird, Kraken, Azazel, Leviathan, Garmr)
-                   - Cerberus: JOIN Senior, Epic, Legendary, Lv3, Lv4, Lv5 (SKIP Junior, Medium, Lv1, Lv2)
-                   - Ymir: JOIN Lv4-Lv7 (SKIP Lv1-Lv3)
-                   - Hydra: JOIN Lv4-Lv6 (SKIP Lv1-Lv3)
-                   - Pan: JOIN Lv4-Lv7 (SKIP Lv1-Lv3)
-                   - Knight Bayard: JOIN Lv4-Lv5 (SKIP Lv1-Lv3)
-                   - Sphinx: JOIN Lv5-Lv8 (SKIP Lv1-Lv4)
-                   - Nian: JOIN Lv5-Lv6 (SKIP Lv1-Lv4)
-                   - Golem, Witch, Warlord: JOIN Lv6-Lv7 (SKIP Lv1-Lv5)
-                   - Pumpkin Monster: JOIN Lv7-Lv8 (SKIP Lv1-Lv6)
-                   - Vikings: JOIN ALL levels of King of the Vikings, Viking Chief, Viking Berserker, Viking Icebreaker. For other Vikings, ONLY join (Hell) Lv30-Lv50.
-                   - JOIN ALL levels of Garuda, Taotie, Carcinus, Arachne, Harpy, Serpopard, Nasu, Gugler Knight, Barbary Pirate, Temple Guard, Wasteland Ironmane, Savage Tiger Gladiator, Aglaope, or any NEW unknown event monster.
-                4. Reply JOIN_ROW_1 if Row 1 has green "Join" and allowed monster; else JOIN_ROW_2; else JOIN_ROW_3; else WAIT.
+                1. MARCH SETUP SCREEN: If you see the preset icons (I, II, III, IV, V, VI) above "Select a Preset" AND the golden "March" button at the bottom:
+                   - Find the exact center (px, py) of preset button "$targetRoman".
+                   - Find the exact center (mx, my) of the golden "March" button at bottom right.
+                   - Reply: MARCH px py mx my
+
+                2. ALLIANCE WAR SCREEN:
+                   - Look for a green "Join" button (NEVER click "Auto-Join" or "Battle Logs").
+                   - STRICTLY SKIP (DO NOT JOIN):
+                     * ALL World Bosses: Behemoth King, Bird of Hurricane, Thunder Scorpion, Lord of Lava, Fire Lord, Scorpion King, Elephant King.
+                     * ALL Alliance Bosses: Three, Airavata, Chimera, Silver/Bronze/Golden Lionheart Knight (Obsidian, Mica, Cinnabar).
+                     * ALL levels of: Outlander Elites, Fenrir.
+                     * Low Normal Bosses B1-B13: Zombie, Redcap, Centaur, Skeleton Dragon, Werewolf, Manticore, Yasha, Peryton, Minotaur, Griffin, Ifrit, Kamaitachi, Fafnir.
+                     * Low Event Boss levels:
+                       - Cerberus: SKIP Junior, Medium, Lv1, Lv2 (JOIN ONLY Senior, Epic, Legendary, Lv3, Lv4, Lv5).
+                       - Ymir: SKIP Lv1-Lv3 (JOIN ONLY Lv4-Lv7).
+                       - Hydra: SKIP Lv1-Lv3 (JOIN ONLY Lv4-Lv6).
+                       - Pan: SKIP Lv1-Lv3 (JOIN ONLY Lv4-Lv7).
+                       - Knight Bayard: SKIP Lv1-Lv3 (JOIN ONLY Lv4-Lv5).
+                       - Sphinx: SKIP Lv1-Lv4 (JOIN ONLY Lv5-Lv8).
+                       - Nian: SKIP Lv1-Lv4 (JOIN ONLY Lv5-Lv6).
+                       - Golem, Witch, Warlord: SKIP Lv1-Lv5 (JOIN ONLY Lv6-Lv7).
+                       - Pumpkin Monster: SKIP Lv1-Lv6 (JOIN ONLY Lv7-Lv8).
+                       - Vikings: JOIN ALL levels of King of the Vikings, Viking Chief, Viking Berserker, Viking Icebreaker. For any other Viking, JOIN ONLY "(Hell)" Lv30-Lv50 (SKIP Easy, Normal, Hard, or Lv1-Lv29).
+                   - JOIN ALL LEVELS OF:
+                     * High Bosses B14-B23 (Behemoth, Phoenix, Jormungandr, Typhon, Ammit, Stymphalian Bird, Kraken, Azazel, Leviathan, Garmr).
+                     * Event Monsters: Garuda, Taotie, Carcinus, Arachne, Harpy, Serpopard, Nasu, Gugler Knight, Barbary Pirate, Temple Guard, Wasteland Ironmane, Savage Tiger Gladiator, Aglaope.
+                     * ANY NEW / UNKNOWN EVENT MONSTER not listed in the skip list above (join all levels).
+                   - If an allowed monster has a green "Join" button, find the exact center (jx, jy) of that green "Join" button and reply: JOIN jx jy
+
+                3. Otherwise reply: WAIT
             """.trimIndent()
 
             val bodyJson = JSONObject().apply {
@@ -302,7 +319,6 @@ class RestAccessibilityService : AccessibilityService() {
                 }))
             }.toString()
 
-            // Try active 2026 Gemini models automatically so 404 never blocks it
             val modelsToTry = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash")
             var finalCode = 0
             var responseText = ""
@@ -327,24 +343,37 @@ class RestAccessibilityService : AccessibilityService() {
                 .getJSONObject("content").getJSONArray("parts")
                 .getJSONObject(0).getString("text").trim().uppercase()
 
-            updateStatus(decision)
+            val tokens = decision.split(Regex("\\s+"))
 
             handler.post {
-                when {
-                    decision.contains("MARCH_SCREEN") -> executePresetAndMarch()
-                    decision.contains("JOIN_ROW_1") -> {
-                        tapPercent(0.85f, 0.44f)
-                        handler.postDelayed({ isBusy = false }, 1800)
-                    }
-                    decision.contains("JOIN_ROW_2") -> {
-                        tapPercent(0.85f, 0.66f)
-                        handler.postDelayed({ isBusy = false }, 1800)
-                    }
-                    decision.contains("JOIN_ROW_3") -> {
-                        tapPercent(0.85f, 0.88f)
-                        handler.postDelayed({ isBusy = false }, 1800)
-                    }
-                    else -> isBusy = false
+                if (tokens.size >= 5 && tokens[0] == "MARCH") {
+                    val px = (tokens[1].toFloatOrNull() ?: 95f) / 1000f
+                    val py = (tokens[2].toFloatOrNull() ?: 122f) / 1000f
+                    val mx = (tokens[3].toFloatOrNull() ?: 770f) / 1000f
+                    val my = (tokens[4].toFloatOrNull() ?: 965f) / 1000f
+
+                    updateStatus("Preset #$currentAutoPreset")
+                    tapPercent(px, py)
+
+                    handler.postDelayed({
+                        tapPercent(mx, my)
+                        dailyMarchCount++
+                        counterTextView?.text = "Marches: $dailyMarchCount"
+                        updateStatus("Sent #$currentAutoPreset!")
+                        currentAutoPreset = if (currentAutoPreset >= 6) 1 else currentAutoPreset + 1
+                        handler.postDelayed({ isBusy = false }, 3500)
+                    }, Random.nextLong(950, 1250))
+
+                } else if (tokens.size >= 3 && tokens[0] == "JOIN") {
+                    val jx = (tokens[1].toFloatOrNull() ?: 855f) / 1000f
+                    val jy = (tokens[2].toFloatOrNull() ?: 395f) / 1000f
+
+                    updateStatus("Joining...")
+                    tapPercent(jx, jy)
+                    handler.postDelayed({ isBusy = false }, 1600)
+                } else {
+                    updateStatus("Watching...")
+                    isBusy = false
                 }
             }
         } catch (e: Exception) {
@@ -353,34 +382,11 @@ class RestAccessibilityService : AccessibilityService() {
         }
     }
 
-    // =========================================================================
-    // 3. EXACT MARCH PRESET (I - VI) & MARCH BUTTON COORDINATES
-    // =========================================================================
-    private fun executePresetAndMarch() {
-        val presetXList = floatArrayOf(0.095f, 0.212f, 0.330f, 0.448f, 0.565f, 0.682f)
-        val presetIndex = (currentAutoPreset - 1).coerceIn(0, 5)
-        val targetX = presetXList[presetIndex]
-        val targetY = 0.122f
-
-        updateStatus("Preset #$currentAutoPreset")
-        tapPercent(targetX, targetY)
-
-        handler.postDelayed({
-            tapPercent(0.77f, 0.965f)
-            dailyMarchCount++
-            counterTextView?.text = "Marches: $dailyMarchCount"
-            updateStatus("Sent #$currentAutoPreset!")
-            currentAutoPreset = if (currentAutoPreset >= 6) 1 else currentAutoPreset + 1
-
-            handler.postDelayed({ isBusy = false }, 3500)
-        }, Random.nextLong(950, 1250))
-    }
-
     private fun tapPercent(xPercent: Float, yPercent: Float): Boolean {
         val w = resources.displayMetrics.widthPixels.toFloat()
         val h = resources.displayMetrics.heightPixels.toFloat()
-        val x = w * xPercent
-        val y = h * yPercent
+        val x = w * xPercent.coerceIn(0.02f, 0.98f)
+        val y = h * yPercent.coerceIn(0.02f, 0.98f)
 
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
