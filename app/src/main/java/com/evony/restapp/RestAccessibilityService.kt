@@ -42,7 +42,13 @@ class RestAccessibilityService : AccessibilityService() {
 
     private var isRunning = false
     private lateinit var toggleButton: TextView
+    private lateinit var presetButton: TextView
     private lateinit var controlPanel: LinearLayout
+
+    // 0 = Auto Rotate (1..6), 1..6 = Fixed Preset 1..6, 7 = Default (no preset tap)
+    private var presetMode = 0
+    private var autoPresetSlot = 1
+    private var presetTappedForCurrentMarch = false
 
     private var idleCycles = 0
     private var isProcessing = false
@@ -68,7 +74,7 @@ class RestAccessibilityService : AccessibilityService() {
             text = "REST: OFF"
             setTextColor(Color.WHITE)
             textSize = 14f
-            setPadding(24, 12, 24, 12)
+            setPadding(22, 12, 22, 12)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#D32F2F"))
                 cornerRadius = 20f
@@ -78,7 +84,28 @@ class RestAccessibilityService : AccessibilityService() {
             }
         }
 
+        presetButton = TextView(this).apply {
+            text = "P: AUTO (1)"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setPadding(20, 12, 20, 12)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1976D2"))
+                cornerRadius = 20f
+            }
+            setOnClickListener {
+                presetMode = (presetMode + 1) % 8
+                updatePresetButtonText()
+            }
+        }
+
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(12, 1)
+        }
+
         controlPanel.addView(toggleButton)
+        controlPanel.addView(spacer)
+        controlPanel.addView(presetButton)
 
         val panelParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -94,6 +121,23 @@ class RestAccessibilityService : AccessibilityService() {
 
         makeDraggable(controlPanel, panelParams)
         windowManager.addView(controlPanel, panelParams)
+    }
+
+    private fun updatePresetButtonText() {
+        if (!::presetButton.isInitialized) return
+        presetButton.text = when (presetMode) {
+            0 -> "P: AUTO ($autoPresetSlot)"
+            in 1..6 -> "P: $presetMode"
+            else -> "P: DEF"
+        }
+    }
+
+    private fun getActivePresetNumber(): Int {
+        return when (presetMode) {
+            0 -> autoPresetSlot
+            in 1..6 -> presetMode
+            else -> 0
+        }
     }
 
     private fun makeDraggable(view: View, params: WindowManager.LayoutParams) {
@@ -137,11 +181,13 @@ class RestAccessibilityService : AccessibilityService() {
             toggleButton.text = "REST: ON"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#388E3C"))
             idleCycles = 0
+            presetTappedForCurrentMarch = false
             scheduleNextScan(Random.nextLong(900L, 1500L))
         } else {
             toggleButton.text = "REST: OFF"
             (toggleButton.background as GradientDrawable).setColor(Color.parseColor("#D32F2F"))
             isProcessing = false
+            presetTappedForCurrentMarch = false
             mainHandler.removeCallbacksAndMessages(null)
         }
     }
@@ -188,6 +234,9 @@ class RestAccessibilityService : AccessibilityService() {
                             var targetBox: Rect? = null
                             var foundAction = ""
 
+                            val activePreset = getActivePresetNumber()
+                            var presetBox: Rect? = null
+
                             for (block in visionText.textBlocks) {
                                 val blockTxt = block.text.trim().lowercase()
                                 val isAutoBlock = blockTxt.contains("auto")
@@ -196,10 +245,18 @@ class RestAccessibilityService : AccessibilityService() {
                                     val txt = line.text.trim().lowercase()
                                     val box = line.boundingBox ?: continue
 
+                                    // Check if active preset number (1..6) is visible on upper part of March screen
+                                    if (activePreset in 1..6 &&
+                                        txt == activePreset.toString() &&
+                                        box.top < bitmap.height * 0.35f &&
+                                        box.left < bitmap.width * 0.65f
+                                    ) {
+                                        presetBox = box
+                                    }
+
                                     if (txt == "march" || txt.contains("march")) {
                                         targetBox = box
                                         foundAction = "march"
-                                        break
                                     } else if (foundAction != "march" && !isAutoBlock && !txt.contains("auto") && (txt == "join" || txt.contains("join"))) {
                                         targetBox = box
                                         foundAction = "join"
@@ -208,11 +265,46 @@ class RestAccessibilityService : AccessibilityService() {
                                         foundAction = "other"
                                     }
                                 }
-                                if (foundAction == "march") break
                             }
 
                             if (targetBox != null) {
                                 idleCycles = 0
+
+                                // Tap Preset (1..6) before tapping March
+                                if (foundAction == "march" && activePreset in 1..6 && !presetTappedForCurrentMarch) {
+                                    presetTappedForCurrentMarch = true
+                                    val tapX: Float
+                                    val tapY: Float
+
+                                    if (presetBox != null) {
+                                        tapX = presetBox.exactCenterX() + Random.nextInt(-6, 7)
+                                        tapY = presetBox.exactCenterY() + Random.nextInt(-6, 7)
+                                    } else {
+                                        // Fallback coordinates for Preset 1..6 bar on top-left
+                                        val startX = bitmap.width * 0.08f
+                                        val stepX = bitmap.width * 0.065f
+                                        tapX = startX + (activePreset - 1) * stepX + Random.nextInt(-5, 6)
+                                        tapY = bitmap.height * 0.16f + Random.nextInt(-5, 6)
+                                    }
+
+                                    performHumanClick(tapX, tapY)
+                                    bitmap.recycle()
+                                    isProcessing = false
+                                    scheduleNextScan(Random.nextLong(800L, 1300L))
+                                    return@addOnSuccessListener
+                                }
+
+                                if (foundAction == "march") {
+                                    presetTappedForCurrentMarch = false
+                                    // Rotate to next preset (1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 1) in Auto mode
+                                    if (presetMode == 0) {
+                                        autoPresetSlot = if (autoPresetSlot >= 6) 1 else autoPresetSlot + 1
+                                        mainHandler.post { updatePresetButtonText() }
+                                    }
+                                } else if (foundAction == "join") {
+                                    presetTappedForCurrentMarch = false
+                                }
+
                                 val driftX = Random.nextInt(-12, 13).toFloat()
                                 val driftY = Random.nextInt(-10, 11).toFloat()
                                 val tapX = targetBox.exactCenterX() + driftX
@@ -229,6 +321,7 @@ class RestAccessibilityService : AccessibilityService() {
                                 }
                                 scheduleNextScan(nextDelay)
                             } else {
+                                presetTappedForCurrentMarch = false
                                 idleCycles++
                                 val apiKey = getSharedPreferences("EvonyAIPrefs", Context.MODE_PRIVATE)
                                     .getString("gemini_api_key", "") ?: ""
