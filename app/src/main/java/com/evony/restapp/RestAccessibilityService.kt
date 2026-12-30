@@ -1,4 +1,4 @@
-package com.example.evonyrestapp
+package com.evony.restapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
