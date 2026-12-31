@@ -245,12 +245,12 @@ class RestAccessibilityService : AccessibilityService() {
                     if (fullBitmap != null) {
                         processScreenVision(fullBitmap)
                     } else {
-                        scheduleNextScan(2500)
+                        scheduleNextScan(2600)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    scheduleNextScan(2500)
+                    scheduleNextScan(2800)
                 }
             }
         )
@@ -266,7 +266,25 @@ class RestAccessibilityService : AccessibilityService() {
         val screenWidth = bitmap.width
         val screenHeight = bitmap.height
 
-        val image = InputImage.fromBitmap(bitmap, 0)
+        // Game freeze रोकने के लिए Bitmap को 0.55x पर हल्का करके प्रोसेस करें
+        val scale = 0.55f
+        val scaledBitmap = try {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (screenWidth * scale).toInt(),
+                (screenHeight * scale).toInt(),
+                false
+            )
+        } catch (_: Exception) {
+            bitmap
+        }
+
+        if (scaledBitmap != bitmap) {
+            try { if (!bitmap.isRecycled) bitmap.recycle() } catch (_: Exception) {}
+        }
+
+        val invScale = 1.0f / scale
+        val image = InputImage.fromBitmap(scaledBitmap, 0)
 
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
@@ -278,14 +296,14 @@ class RestAccessibilityService : AccessibilityService() {
                     val monsterBadgeBoxes = mutableListOf<Rect>()
                     val pvpCityBadgeBoxes = mutableListOf<Rect>()
                     var marchBox: Rect? = null
+                    var isMarchScreen = false
                     var selectPresetBox: Rect? = null
                     var joinAllianceWarDetailBox: Rect? = null
                     var isAllianceWarMainList = false
                     var isOutsideMapOrCity = false
 
-                    // स्क्रीनशॉट के आधार पर सीधा और पक्का चेक:
-                    // खाली होने पर बॉक्स में "Select a Main General." (या "Main General") लिखा होता है
-                    var isGeneralEmptyOnScreen = false
+                    var isAnyGeneralMissing = false
+                    var generalNamesOrLevelsCount = 0
                     var isMarchQueueFull = false
                     var hasZeroTroops = false
 
@@ -294,12 +312,23 @@ class RestAccessibilityService : AccessibilityService() {
                     var warIconTimerBox: Rect? = null
 
                     val joinRegex = Regex("^join(\\s.*)?$", RegexOption.IGNORE_CASE)
+                    val marchBtnRegex = Regex("^march(\\s.*)?$", RegexOption.IGNORE_CASE)
                     val zeroTroopRegex = Regex("^0\\s*/.*")
 
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
                             val text = line.text.trim()
-                            val box = line.boundingBox ?: continue
+                            val rawBox = line.boundingBox ?: continue
+                            val box = if (scaledBitmap != bitmap) {
+                                Rect(
+                                    (rawBox.left * invScale).toInt(),
+                                    (rawBox.top * invScale).toInt(),
+                                    (rawBox.right * invScale).toInt(),
+                                    (rawBox.bottom * invScale).toInt()
+                                )
+                            } else {
+                                rawBox
+                            }
 
                             if (text.contains("queue is full", ignoreCase = true) ||
                                 text.contains("Marching queue", ignoreCase = true) ||
@@ -367,32 +396,47 @@ class RestAccessibilityService : AccessibilityService() {
                                 validJoinBoxes.add(box)
                             }
 
-                            // नीचे वाला असली March बटन (0.80 से नीचे)
-                            if (text.equals("March", ignoreCase = true) &&
-                                box.centerY() > screenHeight * 0.80) {
-                                marchBox = box
-                            }
-
-                            if (text.contains("Select a Preset", ignoreCase = true)) {
+                            if (text.contains("Select a Preset", ignoreCase = true) ||
+                                text.contains("March Preset", ignoreCase = true)) {
                                 selectPresetBox = box
+                                isMarchScreen = true
                             }
 
-                            // स्क्रीनशॉट वाला exact खाली जनरल सिग्नल:
-                            // जब जनरल नहीं होता तो बॉक्स में "Select a Main General." (या "Main General") लिखा होता है;
-                            // जब जनरल आ जाता है तो वहां जनरल का असली नाम आ जाता है और "Main General" हट जाता है!
+                            if (marchBtnRegex.matches(text) &&
+                                !text.contains("Preset", ignoreCase = true) &&
+                                !text.contains("Time", ignoreCase = true) &&
+                                box.centerY() > screenHeight * 0.78) {
+                                marchBox = box
+                                isMarchScreen = true
+                            }
+
+                            // खाली जनरल सिग्नल
                             if (text.contains("Main General", ignoreCase = true) ||
+                                text.contains("Assistant General", ignoreCase = true) ||
                                 text.contains("Select a Main", ignoreCase = true) ||
+                                text.contains("Select an Assistant", ignoreCase = true) ||
+                                text.contains("Select Assistant", ignoreCase = true) ||
                                 text.contains("Select a General", ignoreCase = true) ||
                                 text.contains("Select General", ignoreCase = true) ||
-                                text.contains("Assistant General", ignoreCase = true) ||
                                 text.contains("No General", ignoreCase = true) ||
                                 text.contains("marching", ignoreCase = true) ||
                                 text.contains("No troops", ignoreCase = true) ||
                                 text.contains("not enough", ignoreCase = true)) {
-                                isGeneralEmptyOnScreen = true
+                                isAnyGeneralMissing = true
                             }
 
-                            // यदि नीचे के मार्च बार में 0 / ... दिखे तो उसे खाली मानें
+                            // General Box (Y = 0.38 से 0.58) में जनरल का नाम या Lv. मौजूद है या नहीं
+                            if (box.centerY() in (screenHeight * 0.38).toInt()..(screenHeight * 0.58).toInt()) {
+                                val isPlaceholder = text.contains("Select", ignoreCase = true) ||
+                                        text.contains("Main General", ignoreCase = true) ||
+                                        text.contains("Assistant General", ignoreCase = true) ||
+                                        text == "+"
+
+                                if (!isPlaceholder && text.length >= 2) {
+                                    generalNamesOrLevelsCount++
+                                }
+                            }
+
                             if (box.centerY() > screenHeight * 0.80 && zeroTroopRegex.matches(text)) {
                                 hasZeroTroops = true
                             }
@@ -408,26 +452,30 @@ class RestAccessibilityService : AccessibilityService() {
                         return@addOnSuccessListener
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करें
-                    if (marchBox != null) {
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> Preset चेक करके नीचे वाला March दबाएं
+                    if (isMarchScreen) {
                         stuckCount = 0
 
                         if (tappedPresetOnCurrentMarch) {
-                            // सीधा नियम: यदि स्क्रीन पर "Main General" (Select a Main General.) नहीं लिखा है और troops 0 नहीं हैं,
-                            // इसका मतलब आपके Preset का General सेट हो गया है -> तुरंत March दबाएं!
-                            if (!isGeneralEmptyOnScreen && !hasZeroTroops) {
-                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                            // कम से कम 1 जनरल टेक्स्ट मौजूद हो और कोई भी "Main General" / "Assistant General" खाली सिग्नल न हो
+                            val isPresetValid = !isAnyGeneralMissing &&
+                                    generalNamesOrLevelsCount >= 1 &&
+                                    !hasZeroTroops
+
+                            if (isPresetValid) {
+                                val targetMarchX = marchBox?.centerX()?.toFloat() ?: (screenWidth * 0.78f)
+                                val targetMarchY = marchBox?.centerY()?.toFloat() ?: (screenHeight * 0.925f)
+
+                                tapAt(targetMarchX, targetMarchY)
                                 checkingPresetIndex = 1
                                 tappedPresetOnCurrentMarch = false
                                 scheduleNextScan(Random.nextLong(5500, 7200))
                                 return@addOnSuccessListener
                             } else {
-                                // "Select a Main General." दिख रहा है -> इसे छोड़ें और अगला Preset (1->2->3->4->5->6) चेक करें
                                 tappedPresetOnCurrentMarch = false
                                 checkingPresetIndex++
 
                                 if (checkingPresetIndex > 6) {
-                                    // 1 से 6 तक सभी चेक हो गए और कोई उपलब्ध नहीं मिला -> Back दबाएं और 12-15 सेकंड रुकें
                                     checkingPresetIndex = 1
                                     tapBackButton(screenWidth, screenHeight)
                                     scheduleNextScan(Random.nextLong(12000L, 15000L))
@@ -436,7 +484,6 @@ class RestAccessibilityService : AccessibilityService() {
                             }
                         }
 
-                        // अब checkingPresetIndex (1 से 6) पर टैप करें और 1.2 सेकंड बाद जाँचें
                         val presetXPositions = floatArrayOf(
                             screenWidth * 0.095f, // 1 (I)
                             screenWidth * 0.210f, // 2 (II)
@@ -454,7 +501,7 @@ class RestAccessibilityService : AccessibilityService() {
 
                         tappedPresetOnCurrentMarch = true
                         tapAt(presetX, presetY)
-                        scheduleNextScan(1200L)
+                        scheduleNextScan(2200L)
                         return@addOnSuccessListener
                     } else {
                         checkingPresetIndex = 1
@@ -466,11 +513,11 @@ class RestAccessibilityService : AccessibilityService() {
                         stuckCount = 0
                         if (skipBossBoxes.isNotEmpty() || pvpCityBadgeBoxes.isNotEmpty()) {
                             tapBackButton(screenWidth, screenHeight)
-                            scheduleNextScan(1800)
+                            scheduleNextScan(2200)
                             return@addOnSuccessListener
                         } else {
                             tapAt(joinAllianceWarDetailBox.centerX().toFloat(), joinAllianceWarDetailBox.centerY().toFloat())
-                            scheduleNextScan(1800)
+                            scheduleNextScan(2200)
                             return@addOnSuccessListener
                         }
                     }
@@ -502,7 +549,7 @@ class RestAccessibilityService : AccessibilityService() {
                             if (!isMonsterRally && !isEdgeRally) continue
 
                             tapAt(joinBox.centerX().toFloat(), joinBox.centerY().toFloat())
-                            scheduleNextScan(Random.nextLong(1800, 2400))
+                            scheduleNextScan(Random.nextLong(2200, 2800))
                             return@addOnSuccessListener
                         }
                     }
@@ -529,7 +576,7 @@ class RestAccessibilityService : AccessibilityService() {
                             }
                         }
 
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2600)
                         return@addOnSuccessListener
                     }
 
@@ -546,25 +593,25 @@ class RestAccessibilityService : AccessibilityService() {
                     if (stuckCount >= 2) {
                         stuckCount = 0
                         tapBackButton(screenWidth, screenHeight)
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2400)
                     } else {
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2400)
                     }
                 } finally {
                     try {
-                        if (!bitmap.isRecycled) {
-                            bitmap.recycle()
+                        if (!scaledBitmap.isRecycled) {
+                            scaledBitmap.recycle()
                         }
                     } catch (_: Exception) {}
                 }
             }
             .addOnFailureListener {
                 try {
-                    if (!bitmap.isRecycled) {
-                        bitmap.recycle()
+                    if (!scaledBitmap.isRecycled) {
+                        scaledBitmap.recycle()
                     }
                 } catch (_: Exception) {}
-                scheduleNextScan(2500)
+                scheduleNextScan(2600)
             }
     }
 
@@ -612,7 +659,7 @@ class RestAccessibilityService : AccessibilityService() {
         if (!isRunning) return
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 130))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 150))
             .build()
         dispatchGesture(gesture, null, null)
     }
