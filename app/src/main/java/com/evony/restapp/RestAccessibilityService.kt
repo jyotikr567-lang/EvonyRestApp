@@ -38,10 +38,10 @@ class RestAccessibilityService : AccessibilityService() {
     @Volatile
     private var isProcessing = false
 
-    // Strict 6 March Presets (1 = I, 2 = II, 3 = III, 4 = IV, 5 = V, 6 = VI)
-    private var currentCheckingPreset = 1
-    private var lastTappedPreset = -1
-    private var initialDefaultTroops: Long = -1L
+    // 6 March Presets (1 = I, 2 = II, 3 = III, 4 = IV, 5 = V, 6 = VI)
+    private var currentPreset = 1
+    private var presetTriesOnCurrentMarch = 0
+    private var tappedPresetOnCurrentMarch = false
 
     // Auto-Scroll Tracking
     private var scrollStep = 0
@@ -75,12 +75,12 @@ class RestAccessibilityService : AccessibilityService() {
         createFloatingCapsule()
     }
 
-    // बैटरी बचाने के लिए पूरी स्क्रीन को Dim करने वाला काला ओवरले (जिसके आर-पार टच काम करता है)
+    // 60% Dark Dimmer ताकि बैटरी भी बचे और OCR को सभी अक्षर बिल्कुल साफ दिखें
     private fun createDimOverlay() {
         if (dimOverlayView != null) return
 
         val blackScreen = View(this).apply {
-            setBackgroundColor(0xD8000000.toInt()) // 85% Dark Black Dimmer (AMOLED Battery Saver)
+            setBackgroundColor(0x99000000.toInt()) // 60% Dark Dimmer (OCR-Safe Battery Saver)
             visibility = View.GONE
         }
 
@@ -153,7 +153,6 @@ class RestAccessibilityService : AccessibilityService() {
             y = 240
         }
 
-        // 100% Reliable Tap + Drag Listener (खेलते समय तुरंत STOP और आराम करते समय तुरंत ON)
         capsuleBtn.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
@@ -212,19 +211,15 @@ class RestAccessibilityService : AccessibilityService() {
             scrollStep = 0
             scrollingDown = true
             stuckCount = 0
-            resetPresetState()
+            presetTriesOnCurrentMarch = 0
+            tappedPresetOnCurrentMarch = false
             isProcessing = false
             startLoop()
         } else {
             isProcessing = false
-            resetPresetState()
+            presetTriesOnCurrentMarch = 0
+            tappedPresetOnCurrentMarch = false
         }
-    }
-
-    private fun resetPresetState() {
-        currentCheckingPreset = 1
-        lastTappedPreset = -1
-        initialDefaultTroops = -1L
     }
 
     private fun startLoop() {
@@ -283,12 +278,12 @@ class RestAccessibilityService : AccessibilityService() {
                     if (fullBitmap != null) {
                         processScreenVision(fullBitmap)
                     } else {
-                        scheduleNextScan(2400)
+                        scheduleNextScan(2200)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    scheduleNextScan(2600)
+                    scheduleNextScan(2400)
                 }
             }
         )
@@ -304,25 +299,8 @@ class RestAccessibilityService : AccessibilityService() {
         val screenWidth = bitmap.width
         val screenHeight = bitmap.height
 
-        // CPU और बैटरी बचाने के लिए इमेज को 65% स्केल पर प्रोसेस करें और कोऑर्डिनेट्स वापस 100% पर मैप करें
-        val scale = 0.65f
-        val scaledBitmap = try {
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (screenWidth * scale).toInt(),
-                (screenHeight * scale).toInt(),
-                true
-            )
-        } catch (_: Exception) {
-            bitmap
-        }
-
-        if (scaledBitmap != bitmap) {
-            try { if (!bitmap.isRecycled) bitmap.recycle() } catch (_: Exception) {}
-        }
-
-        val invScale = 1.0f / scale
-        val image = InputImage.fromBitmap(scaledBitmap, 0)
+        // Full resolution bitmap से OCR करें ताकि छोटा टेक्स्ट 100% सटीक पढ़ा जाए
+        val image = InputImage.fromBitmap(bitmap, 0)
 
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
@@ -339,30 +317,19 @@ class RestAccessibilityService : AccessibilityService() {
                     var isAllianceWarMainList = false
                     var isOutsideMapOrCity = false
 
-                    var detectedTroopCount: Long = -1L
-                    var hasUnavailableWarning = false
+                    var isPresetBusyOrEmpty = false
 
                     var allianceWordBox: Rect? = null
                     var mailWordBox: Rect? = null
                     var warIconTimerBox: Rect? = null
 
                     val joinRegex = Regex("^join(\\s.*)?$", RegexOption.IGNORE_CASE)
-                    val troopSlashRegex = Regex("([0-9,]+)\\s*/\\s*([0-9,]+)")
+                    val zeroTroopRegex = Regex("^0\\s*/\\s*[0-9,]+$")
 
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
                             val text = line.text.trim()
-                            val rawBox = line.boundingBox ?: continue
-                            val box = if (scaledBitmap != bitmap) {
-                                Rect(
-                                    (rawBox.left * invScale).toInt(),
-                                    (rawBox.top * invScale).toInt(),
-                                    (rawBox.right * invScale).toInt(),
-                                    (rawBox.bottom * invScale).toInt()
-                                )
-                            } else {
-                                rawBox
-                            }
+                            val box = line.boundingBox ?: continue
 
                             if (text.contains("Auto-Join", ignoreCase = true) ||
                                 text.contains("Auto Join", ignoreCase = true) ||
@@ -432,68 +399,62 @@ class RestAccessibilityService : AccessibilityService() {
                                 selectPresetBox = box
                             }
 
+                            // केवल तभी Preset को व्यस्त मानें जब साफ़ चेतावनी या 0/xxx troops दिखें
                             if (text.contains("marching", ignoreCase = true) ||
                                 text.contains("not enough", ignoreCase = true) ||
                                 text.contains("No troops", ignoreCase = true) ||
-                                text.contains("unavailable", ignoreCase = true) ||
-                                text.contains("dispatched", ignoreCase = true)) {
-                                hasUnavailableWarning = true
-                            }
-
-                            if (box.centerY() > screenHeight * 0.72) {
-                                val match = troopSlashRegex.find(text)
-                                if (match != null) {
-                                    val count = match.groupValues[1].replace(",", "").toLongOrNull()
-                                    if (count != null) {
-                                        detectedTroopCount = count
-                                    }
-                                }
+                                text.contains("dispatched", ignoreCase = true) ||
+                                (box.centerY() > screenHeight * 0.72 && zeroTroopRegex.matches(text))) {
+                                isPresetBusyOrEmpty = true
                             }
                         }
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> केवल आपके Preset (I-VI) में से जो उपलब्ध है वही भेजें
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> आपके Preset (I-VI) चुनकर March दबाएं
                     if (marchBox != null) {
                         stuckCount = 0
 
-                        if (lastTappedPreset == -1) {
-                            initialDefaultTroops = detectedTroopCount
-                            currentCheckingPreset = 1
-                        } else {
-                            val isPresetApplied = !hasUnavailableWarning &&
-                                    detectedTroopCount > 0L &&
-                                    (detectedTroopCount != initialDefaultTroops || detectedTroopCount <= 2000L)
+                        if (tappedPresetOnCurrentMarch) {
+                            if (isPresetBusyOrEmpty) {
+                                // यह Preset पहले से मार्च पर गया हुआ है -> अगला Preset (1..6) आजमाएं
+                                tappedPresetOnCurrentMarch = false
+                                presetTriesOnCurrentMarch++
+                                currentPreset = if (currentPreset >= 6) 1 else currentPreset + 1
 
-                            if (isPresetApplied) {
-                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
-                                resetPresetState()
-                                scheduleNextScan(Random.nextLong(5200, 7000))
-                                return@addOnSuccessListener
-                            } else {
-                                currentCheckingPreset++
-                                if (currentCheckingPreset > 6) {
-                                    resetPresetState()
+                                if (presetTriesOnCurrentMarch >= 6) {
+                                    // सभी 6 Presets व्यस्त हैं -> Back दबाकर 20 सेकंड रुकें
+                                    presetTriesOnCurrentMarch = 0
                                     tapBackButton(screenWidth, screenHeight)
-                                    scheduleNextScan(22000L)
+                                    scheduleNextScan(20000L)
                                     return@addOnSuccessListener
                                 }
+                            } else {
+                                // Preset सफलतापूर्वक सेट हो गया है -> अब March दबाएं!
+                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                                currentPreset = if (currentPreset >= 6) 1 else currentPreset + 1
+                                presetTriesOnCurrentMarch = 0
+                                tappedPresetOnCurrentMarch = false
+                                scheduleNextScan(Random.nextLong(5000, 6800))
+                                return@addOnSuccessListener
                             }
                         }
 
+                        // वर्तमान currentPreset (I se VI) पर टैप करें और 1.0 सेकंड बाद स्थिति जांचें
                         val slotWidth = screenWidth / 8.0f
-                        val presetX = (slotWidth * (currentCheckingPreset + 0.5f))
+                        val presetX = (slotWidth * (currentPreset + 0.5f))
                         val presetY = if (selectPresetBox != null) {
                             selectPresetBox.top - (selectPresetBox.height() * 1.4f)
                         } else {
                             screenHeight * 0.165f
                         }
 
-                        lastTappedPreset = currentCheckingPreset
+                        tappedPresetOnCurrentMarch = true
                         tapAt(presetX, presetY)
-                        scheduleNextScan(1150L)
+                        scheduleNextScan(1050L)
                         return@addOnSuccessListener
                     } else {
-                        resetPresetState()
+                        presetTriesOnCurrentMarch = 0
+                        tappedPresetOnCurrentMarch = false
                     }
 
                     // प्राथमिकता 2: रैली डिटेल स्क्रीन ("Join Alliance War")
@@ -501,11 +462,11 @@ class RestAccessibilityService : AccessibilityService() {
                         stuckCount = 0
                         if (skipBossBoxes.isNotEmpty() || pvpCityBadgeBoxes.isNotEmpty()) {
                             tapBackButton(screenWidth, screenHeight)
-                            scheduleNextScan(1800)
+                            scheduleNextScan(1700)
                             return@addOnSuccessListener
                         } else {
                             tapAt(joinAllianceWarDetailBox.centerX().toFloat(), joinAllianceWarDetailBox.centerY().toFloat())
-                            scheduleNextScan(1800)
+                            scheduleNextScan(1700)
                             return@addOnSuccessListener
                         }
                     }
@@ -537,7 +498,7 @@ class RestAccessibilityService : AccessibilityService() {
                             if (!isMonsterRally && !isEdgeRally) continue
 
                             tapAt(joinBox.centerX().toFloat(), joinBox.centerY().toFloat())
-                            scheduleNextScan(Random.nextLong(1600, 2200))
+                            scheduleNextScan(Random.nextLong(1500, 2100))
                             return@addOnSuccessListener
                         }
                     }
@@ -564,7 +525,7 @@ class RestAccessibilityService : AccessibilityService() {
                             }
                         }
 
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2100)
                         return@addOnSuccessListener
                     }
 
@@ -572,7 +533,7 @@ class RestAccessibilityService : AccessibilityService() {
                     if (isAllianceWarMainList) {
                         stuckCount = 0
                         performSmartListScroll(screenWidth, screenHeight)
-                        scheduleNextScan(Random.nextLong(2400, 3200))
+                        scheduleNextScan(Random.nextLong(2200, 2900))
                         return@addOnSuccessListener
                     }
 
@@ -581,25 +542,25 @@ class RestAccessibilityService : AccessibilityService() {
                     if (stuckCount >= 2) {
                         stuckCount = 0
                         tapBackButton(screenWidth, screenHeight)
-                        scheduleNextScan(2000)
+                        scheduleNextScan(1900)
                     } else {
-                        scheduleNextScan(2000)
+                        scheduleNextScan(1900)
                     }
                 } finally {
                     try {
-                        if (!scaledBitmap.isRecycled) {
-                            scaledBitmap.recycle()
+                        if (!bitmap.isRecycled) {
+                            bitmap.recycle()
                         }
                     } catch (_: Exception) {}
                 }
             }
             .addOnFailureListener {
                 try {
-                    if (!scaledBitmap.isRecycled) {
-                        scaledBitmap.recycle()
+                    if (!bitmap.isRecycled) {
+                        bitmap.recycle()
                     }
                 } catch (_: Exception) {}
-                scheduleNextScan(2400)
+                scheduleNextScan(2200)
             }
     }
 
