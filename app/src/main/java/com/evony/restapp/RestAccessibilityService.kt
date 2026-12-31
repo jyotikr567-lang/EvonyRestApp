@@ -29,7 +29,6 @@ class RestAccessibilityService : AccessibilityService() {
 
     private lateinit var windowManager: WindowManager
     private var floatingView: View? = null
-    private var dimOverlayView: View? = null
     private lateinit var capsuleBtn: TextView
 
     @Volatile
@@ -70,37 +69,7 @@ class RestAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         Toast.makeText(this, "Evony Capsule Ready!", Toast.LENGTH_SHORT).show()
-        createDimOverlay()
         createFloatingCapsule()
-    }
-
-    // 60% Dark Dimmer ताकि बैटरी भी बचे और OCR को सभी अक्षर बिल्कुल साफ दिखें
-    private fun createDimOverlay() {
-        if (dimOverlayView != null) return
-
-        val blackScreen = View(this).apply {
-            setBackgroundColor(0x99000000.toInt())
-            visibility = View.GONE
-        }
-
-        val dimParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-
-        dimOverlayView = blackScreen
-        windowManager.addView(dimOverlayView, dimParams)
-    }
-
-    private fun setScreenDimmed(dimmed: Boolean) {
-        handler.post {
-            dimOverlayView?.visibility = if (dimmed) View.VISIBLE else View.GONE
-        }
     }
 
     private fun updateCapsuleAppearance() {
@@ -109,11 +78,11 @@ class RestAccessibilityService : AccessibilityService() {
             val bg = capsuleBtn.background as? GradientDrawable
             if (isRunning) {
                 capsuleBtn.text = "⏸ STOP"
-                bg?.setColor(0xBB16A34A.toInt()) // Semi-transparent Green
+                bg?.setColor(0x9916A34A.toInt()) // Transparent Green
                 bg?.setStroke(3, 0xFF4ADE80.toInt())
             } else {
                 capsuleBtn.text = "▶ ON"
-                bg?.setColor(0xBBDC2626.toInt()) // Semi-transparent Red
+                bg?.setColor(0x99DC2626.toInt()) // Transparent Red
                 bg?.setStroke(3, 0xFFF87171.toInt())
             }
         }
@@ -125,7 +94,7 @@ class RestAccessibilityService : AccessibilityService() {
         val capsuleBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 100f
-            setColor(0xBBDC2626.toInt()) // Semi-transparent Red
+            setColor(0x99DC2626.toInt()) // Transparent Red
             setStroke(3, 0xFFF87171.toInt())
         }
 
@@ -204,7 +173,6 @@ class RestAccessibilityService : AccessibilityService() {
         isRunning = !isRunning
         handler.removeCallbacksAndMessages(null)
         updateCapsuleAppearance()
-        setScreenDimmed(isRunning)
 
         if (isRunning) {
             scrollStep = 0
@@ -315,19 +283,18 @@ class RestAccessibilityService : AccessibilityService() {
                     var isAllianceWarMainList = false
                     var isOutsideMapOrCity = false
 
-                    // General & Troop Strict Verification Flags
+                    // स्क्रीनशॉट के आधार पर सीधा और पक्का चेक:
+                    // खाली होने पर बॉक्स में "Select a Main General." (या "Main General") लिखा होता है
+                    var isGeneralEmptyOnScreen = false
                     var isMarchQueueFull = false
-                    var hasWarningOrEmpty = false
-                    var hasEmptyGeneralSlot = false
-                    var hasGeneralPresentInBox = false
-                    var detectedTroops: Long = -1L
+                    var hasZeroTroops = false
 
                     var allianceWordBox: Rect? = null
                     var mailWordBox: Rect? = null
                     var warIconTimerBox: Rect? = null
 
                     val joinRegex = Regex("^join(\\s.*)?$", RegexOption.IGNORE_CASE)
-                    val troopSlashRegex = Regex("([0-9,]+)\\s*/\\s*([0-9,]+)")
+                    val zeroTroopRegex = Regex("^0\\s*/.*")
 
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
@@ -410,46 +377,24 @@ class RestAccessibilityService : AccessibilityService() {
                                 selectPresetBox = box
                             }
 
-                            // खाली जनरल स्लॉट की पहचान ("Select a Main General.", आदि)
-                            if (text.contains("Select a Main General", ignoreCase = true) ||
+                            // स्क्रीनशॉट वाला exact खाली जनरल सिग्नल:
+                            // जब जनरल नहीं होता तो बॉक्स में "Select a Main General." (या "Main General") लिखा होता है;
+                            // जब जनरल आ जाता है तो वहां जनरल का असली नाम आ जाता है और "Main General" हट जाता है!
+                            if (text.contains("Main General", ignoreCase = true) ||
+                                text.contains("Select a Main", ignoreCase = true) ||
                                 text.contains("Select a General", ignoreCase = true) ||
                                 text.contains("Select General", ignoreCase = true) ||
-                                text.contains("Select an Assistant", ignoreCase = true) ||
-                                text.contains("Select Assistant", ignoreCase = true) ||
-                                text.contains("No General", ignoreCase = true)) {
-                                hasEmptyGeneralSlot = true
-                            }
-
-                            // General Box (Y = 0.41 से 0.56) में General नाम या Lv. मौजूद है या नहीं
-                            if (box.centerY() in (screenHeight * 0.41).toInt()..(screenHeight * 0.56).toInt()) {
-                                val isPlaceholder = text.contains("Select", ignoreCase = true) ||
-                                        text.contains("Main General", ignoreCase = true) ||
-                                        text.contains("Assistant General", ignoreCase = true) ||
-                                        text == "+"
-
-                                if (!isPlaceholder && text.length >= 2) {
-                                    hasGeneralPresentInBox = true
-                                }
-                            }
-
-                            // Evony चेतावनी संदेश
-                            if (text.contains("marching", ignoreCase = true) ||
-                                text.contains("not enough", ignoreCase = true) ||
+                                text.contains("Assistant General", ignoreCase = true) ||
+                                text.contains("No General", ignoreCase = true) ||
+                                text.contains("marching", ignoreCase = true) ||
                                 text.contains("No troops", ignoreCase = true) ||
-                                text.contains("dispatched", ignoreCase = true) ||
-                                text.contains("unavailable", ignoreCase = true)) {
-                                hasWarningOrEmpty = true
+                                text.contains("not enough", ignoreCase = true)) {
+                                isGeneralEmptyOnScreen = true
                             }
 
-                            // नीचे वाले मार्च बार में सटीक ट्रूप संख्या पढ़ें
-                            if (box.centerY() > screenHeight * 0.80) {
-                                val match = troopSlashRegex.find(text)
-                                if (match != null) {
-                                    val count = match.groupValues[1].replace(",", "").toLongOrNull()
-                                    if (count != null) {
-                                        detectedTroops = count
-                                    }
-                                }
+                            // यदि नीचे के मार्च बार में 0 / ... दिखे तो उसे खाली मानें
+                            if (box.centerY() > screenHeight * 0.80 && zeroTroopRegex.matches(text)) {
+                                hasZeroTroops = true
                             }
                         }
                     }
@@ -463,30 +408,21 @@ class RestAccessibilityService : AccessibilityService() {
                         return@addOnSuccessListener
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करके March दबाएं
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करें
                     if (marchBox != null) {
                         stuckCount = 0
 
                         if (tappedPresetOnCurrentMarch) {
-                            // शर्तें:
-                            // 1) "Select a Main General." या कोई खाली स्लॉट न हो
-                            // 2) General बॉक्स में General मौजूद हो
-                            // 3) कोई warning न हो
-                            // 4) Troops 1 से 10 के बीच हों (0 या हज़ारों default troops न हों)
-                            val isValidPresetReady = !hasEmptyGeneralSlot &&
-                                    hasGeneralPresentInBox &&
-                                    !hasWarningOrEmpty &&
-                                    detectedTroops in 1L..10L
-
-                            if (isValidPresetReady) {
-                                // सभी शर्तें पूरी! अब नीचे वाले March बटन पर क्लिक करें
+                            // सीधा नियम: यदि स्क्रीन पर "Main General" (Select a Main General.) नहीं लिखा है और troops 0 नहीं हैं,
+                            // इसका मतलब आपके Preset का General सेट हो गया है -> तुरंत March दबाएं!
+                            if (!isGeneralEmptyOnScreen && !hasZeroTroops) {
                                 tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
                                 checkingPresetIndex = 1
                                 tappedPresetOnCurrentMarch = false
                                 scheduleNextScan(Random.nextLong(5500, 7200))
                                 return@addOnSuccessListener
                             } else {
-                                // यह Preset उपलब्ध नहीं है -> अगला Preset (1->2->3->4->5->6) चेक करें
+                                // "Select a Main General." दिख रहा है -> इसे छोड़ें और अगला Preset (1->2->3->4->5->6) चेक करें
                                 tappedPresetOnCurrentMarch = false
                                 checkingPresetIndex++
 
@@ -686,7 +622,6 @@ class RestAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         isRunning = false
         isProcessing = false
-        setScreenDimmed(false)
         updateCapsuleAppearance()
         handler.removeCallbacksAndMessages(null)
     }
@@ -696,7 +631,6 @@ class RestAccessibilityService : AccessibilityService() {
         isRunning = false
         isProcessing = false
         handler.removeCallbacksAndMessages(null)
-        dimOverlayView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
         floatingView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
     }
 }
