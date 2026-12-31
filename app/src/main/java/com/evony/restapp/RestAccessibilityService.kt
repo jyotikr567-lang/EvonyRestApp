@@ -38,12 +38,11 @@ class RestAccessibilityService : AccessibilityService() {
     @Volatile
     private var isProcessing = false
 
-    // 6 March Presets (1 = I, 2 = II, 3 = III, 4 = IV, 5 = V, 6 = VI)
-    private var currentPreset = 1
-    private var presetTriesOnCurrentMarch = 0
+    // हमेशा 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करने के लिए
+    private var checkingPresetIndex = 1
     private var tappedPresetOnCurrentMarch = false
 
-    // Auto-Scroll Tracking
+    // Auto-Scroll Tracking (20-25s slow interval)
     private var scrollStep = 0
     private var scrollingDown = true
     private var stuckCount = 0
@@ -80,7 +79,7 @@ class RestAccessibilityService : AccessibilityService() {
         if (dimOverlayView != null) return
 
         val blackScreen = View(this).apply {
-            setBackgroundColor(0x99000000.toInt()) // 60% Dark Dimmer (OCR-Safe Battery Saver)
+            setBackgroundColor(0x99000000.toInt())
             visibility = View.GONE
         }
 
@@ -211,13 +210,13 @@ class RestAccessibilityService : AccessibilityService() {
             scrollStep = 0
             scrollingDown = true
             stuckCount = 0
-            presetTriesOnCurrentMarch = 0
+            checkingPresetIndex = 1
             tappedPresetOnCurrentMarch = false
             isProcessing = false
             startLoop()
         } else {
             isProcessing = false
-            presetTriesOnCurrentMarch = 0
+            checkingPresetIndex = 1
             tappedPresetOnCurrentMarch = false
         }
     }
@@ -278,12 +277,12 @@ class RestAccessibilityService : AccessibilityService() {
                     if (fullBitmap != null) {
                         processScreenVision(fullBitmap)
                     } else {
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2500)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    scheduleNextScan(2400)
+                    scheduleNextScan(2500)
                 }
             }
         )
@@ -299,7 +298,6 @@ class RestAccessibilityService : AccessibilityService() {
         val screenWidth = bitmap.width
         val screenHeight = bitmap.height
 
-        // Full resolution bitmap से OCR करें ताकि छोटा टेक्स्ट 100% सटीक पढ़ा जाए
         val image = InputImage.fromBitmap(bitmap, 0)
 
         recognizer.process(image)
@@ -317,19 +315,34 @@ class RestAccessibilityService : AccessibilityService() {
                     var isAllianceWarMainList = false
                     var isOutsideMapOrCity = false
 
-                    var isPresetBusyOrEmpty = false
+                    // General & Troop Strict Verification Flags
+                    var isMarchQueueFull = false
+                    var hasWarningOrEmpty = false
+                    var hasEmptyGeneralSlot = false
+                    var detectedTroops: Long = -1L
+
+                    var hasMainGeneralInBox = false
+                    var hasAssistantGeneralInBox = false
 
                     var allianceWordBox: Rect? = null
                     var mailWordBox: Rect? = null
                     var warIconTimerBox: Rect? = null
 
                     val joinRegex = Regex("^join(\\s.*)?$", RegexOption.IGNORE_CASE)
-                    val zeroTroopRegex = Regex("^0\\s*/\\s*[0-9,]+$")
+                    val troopSlashRegex = Regex("([0-9,]+)\\s*/\\s*([0-9,]+)")
 
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
                             val text = line.text.trim()
                             val box = line.boundingBox ?: continue
+
+                            if (text.contains("queue is full", ignoreCase = true) ||
+                                text.contains("Marching queue", ignoreCase = true) ||
+                                text.contains("Max marches", ignoreCase = true) ||
+                                text.contains("march limit", ignoreCase = true) ||
+                                text.contains("no available march", ignoreCase = true)) {
+                                isMarchQueueFull = true
+                            }
 
                             if (text.contains("Auto-Join", ignoreCase = true) ||
                                 text.contains("Auto Join", ignoreCase = true) ||
@@ -390,70 +403,129 @@ class RestAccessibilityService : AccessibilityService() {
                             }
 
                             if (text.equals("March", ignoreCase = true) &&
-                                box.centerY() > screenHeight * 0.55) {
+                                box.centerY() > screenHeight * 0.85) {
                                 marchBox = box
                             }
 
-                            if (text.contains("Select a Preset", ignoreCase = true) ||
-                                text.contains("Select a", ignoreCase = true)) {
+                            if (text.contains("Select a Preset", ignoreCase = true)) {
                                 selectPresetBox = box
                             }
 
-                            // केवल तभी Preset को व्यस्त मानें जब साफ़ चेतावनी या 0/xxx troops दिखें
+                            // खाली जनरल स्लॉट की पहचान ("Select a Main General.", "Assistant General", आदि)
+                            if (text.contains("Select a Main General", ignoreCase = true) ||
+                                text.contains("Select a General", ignoreCase = true) ||
+                                text.contains("Select General", ignoreCase = true) ||
+                                text.contains("Select an Assistant", ignoreCase = true) ||
+                                text.contains("Select Assistant", ignoreCase = true) ||
+                                text.equals("Assistant General", ignoreCase = true) ||
+                                text.contains("No General", ignoreCase = true)) {
+                                hasEmptyGeneralSlot = true
+                            }
+
+                            // General Box (Y = 0.41 से 0.56) में Main और Assistant दोनों Generals की उपस्थिति जांचें
+                            if (box.centerY() in (screenHeight * 0.41).toInt()..(screenHeight * 0.56).toInt()) {
+                                val isPlaceholder = text.contains("Select", ignoreCase = true) ||
+                                        text.contains("Main General", ignoreCase = true) ||
+                                        text.contains("Assistant General", ignoreCase = true) ||
+                                        text == "+"
+
+                                if (!isPlaceholder && text.length >= 2) {
+                                    if (box.centerX() < screenWidth * 0.52) {
+                                        hasMainGeneralInBox = true
+                                    } else {
+                                        hasAssistantGeneralInBox = true
+                                    }
+                                }
+                            }
+
+                            // Evony चेतावनी संदेश
                             if (text.contains("marching", ignoreCase = true) ||
                                 text.contains("not enough", ignoreCase = true) ||
                                 text.contains("No troops", ignoreCase = true) ||
                                 text.contains("dispatched", ignoreCase = true) ||
-                                (box.centerY() > screenHeight * 0.72 && zeroTroopRegex.matches(text))) {
-                                isPresetBusyOrEmpty = true
+                                text.contains("unavailable", ignoreCase = true)) {
+                                hasWarningOrEmpty = true
+                            }
+
+                            // नीचे वाले मार्च बार में सटीक ट्रूप संख्या पढ़ें
+                            if (box.centerY() > screenHeight * 0.82) {
+                                val match = troopSlashRegex.find(text)
+                                if (match != null) {
+                                    val count = match.groupValues[1].replace(",", "").toLongOrNull()
+                                    if (count != null) {
+                                        detectedTroops = count
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> आपके Preset (I-VI) चुनकर March दबाएं
+                    // अगर March स्लॉट फुल है तो 10-12 सेकंड रुकें
+                    if (isMarchQueueFull) {
+                        stuckCount = 0
+                        checkingPresetIndex = 1
+                        tappedPresetOnCurrentMarch = false
+                        scheduleNextScan(Random.nextLong(10000L, 12000L))
+                        return@addOnSuccessListener
+                    }
+
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> हमेशा 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करें
                     if (marchBox != null) {
                         stuckCount = 0
 
                         if (tappedPresetOnCurrentMarch) {
-                            if (isPresetBusyOrEmpty) {
-                                // यह Preset पहले से मार्च पर गया हुआ है -> अगला Preset (1..6) आजमाएं
-                                tappedPresetOnCurrentMarch = false
-                                presetTriesOnCurrentMarch++
-                                currentPreset = if (currentPreset >= 6) 1 else currentPreset + 1
+                            // जाँचें कि अभी टैप किए गए Preset (1..6) में दोनों Generals और Troops मौजूद हैं या नहीं
+                            val hasBothGenerals = hasMainGeneralInBox && hasAssistantGeneralInBox
+                            val isValidPresetReady = !hasEmptyGeneralSlot &&
+                                    !hasWarningOrEmpty &&
+                                    hasBothGenerals &&
+                                    detectedTroops in 1L..10L
 
-                                if (presetTriesOnCurrentMarch >= 6) {
-                                    // सभी 6 Presets व्यस्त हैं -> Back दबाकर 20 सेकंड रुकें
-                                    presetTriesOnCurrentMarch = 0
+                            if (isValidPresetReady) {
+                                // यह Preset उपलब्ध है -> सुरक्षित March दबाएं और अगले मार्च के लिए फिर से 1 से रीसेट करें
+                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                                checkingPresetIndex = 1
+                                tappedPresetOnCurrentMarch = false
+                                scheduleNextScan(Random.nextLong(5500, 7200))
+                                return@addOnSuccessListener
+                            } else {
+                                // यह Preset उपलब्ध नहीं है (जनरल नहीं दिख रहा) -> इसे न भेजें, अगला Preset (1->2->3->4->5->6) चेक करें
+                                tappedPresetOnCurrentMarch = false
+                                checkingPresetIndex++
+
+                                if (checkingPresetIndex > 6) {
+                                    // 1 से 6 तक सभी चेक हो गए और कोई भी उपलब्ध नहीं मिला -> Back दबाएं और 12-15 सेकंड रुकें
+                                    checkingPresetIndex = 1
                                     tapBackButton(screenWidth, screenHeight)
-                                    scheduleNextScan(20000L)
+                                    scheduleNextScan(Random.nextLong(12000L, 15000L))
                                     return@addOnSuccessListener
                                 }
-                            } else {
-                                // Preset सफलतापूर्वक सेट हो गया है -> अब March दबाएं!
-                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
-                                currentPreset = if (currentPreset >= 6) 1 else currentPreset + 1
-                                presetTriesOnCurrentMarch = 0
-                                tappedPresetOnCurrentMarch = false
-                                scheduleNextScan(Random.nextLong(5000, 6800))
-                                return@addOnSuccessListener
                             }
                         }
 
-                        // वर्तमान currentPreset (I se VI) पर टैप करें और 1.0 सेकंड बाद स्थिति जांचें
-                        val slotWidth = screenWidth / 8.0f
-                        val presetX = (slotWidth * (currentPreset + 0.5f))
+                        // अब checkingPresetIndex (1 से 6) पर टैप करें और 1.2 सेकंड बाद जाँचें
+                        val presetXPositions = floatArrayOf(
+                            screenWidth * 0.095f, // 1 (I)
+                            screenWidth * 0.210f, // 2 (II)
+                            screenWidth * 0.325f, // 3 (III)
+                            screenWidth * 0.440f, // 4 (IV)
+                            screenWidth * 0.555f, // 5 (V)
+                            screenWidth * 0.670f  // 6 (VI)
+                        )
+                        val presetX = presetXPositions[(checkingPresetIndex - 1).coerceIn(0, 5)]
                         val presetY = if (selectPresetBox != null) {
-                            selectPresetBox.top - (selectPresetBox.height() * 1.4f)
+                            selectPresetBox.top - (selectPresetBox.height() * 1.3f)
                         } else {
-                            screenHeight * 0.165f
+                            screenHeight * 0.125f
                         }
 
                         tappedPresetOnCurrentMarch = true
                         tapAt(presetX, presetY)
-                        scheduleNextScan(1050L)
+                        scheduleNextScan(1200L)
                         return@addOnSuccessListener
                     } else {
-                        presetTriesOnCurrentMarch = 0
+                        // मार्च स्क्रीन से बाहर आने पर हमेशा 1 से शुरू होने के लिए रीसेट करें
+                        checkingPresetIndex = 1
                         tappedPresetOnCurrentMarch = false
                     }
 
@@ -462,11 +534,11 @@ class RestAccessibilityService : AccessibilityService() {
                         stuckCount = 0
                         if (skipBossBoxes.isNotEmpty() || pvpCityBadgeBoxes.isNotEmpty()) {
                             tapBackButton(screenWidth, screenHeight)
-                            scheduleNextScan(1700)
+                            scheduleNextScan(1800)
                             return@addOnSuccessListener
                         } else {
                             tapAt(joinAllianceWarDetailBox.centerX().toFloat(), joinAllianceWarDetailBox.centerY().toFloat())
-                            scheduleNextScan(1700)
+                            scheduleNextScan(1800)
                             return@addOnSuccessListener
                         }
                     }
@@ -498,7 +570,7 @@ class RestAccessibilityService : AccessibilityService() {
                             if (!isMonsterRally && !isEdgeRally) continue
 
                             tapAt(joinBox.centerX().toFloat(), joinBox.centerY().toFloat())
-                            scheduleNextScan(Random.nextLong(1500, 2100))
+                            scheduleNextScan(Random.nextLong(1800, 2400))
                             return@addOnSuccessListener
                         }
                     }
@@ -525,15 +597,15 @@ class RestAccessibilityService : AccessibilityService() {
                             }
                         }
 
-                        scheduleNextScan(2100)
+                        scheduleNextScan(2200)
                         return@addOnSuccessListener
                     }
 
-                    // प्राथमिकता 5: मेन Alliance War लिस्ट में 3 स्टेप ऊपर-नीचे स्क्रॉल करके रिफ्रेश करना
+                    // प्राथमिकता 5: मेन Alliance War लिस्ट में आराम से (हर 20-25 सेकंड में) Scroll Down / Scroll Up करें
                     if (isAllianceWarMainList) {
                         stuckCount = 0
                         performSmartListScroll(screenWidth, screenHeight)
-                        scheduleNextScan(Random.nextLong(2200, 2900))
+                        scheduleNextScan(Random.nextLong(20000L, 25000L))
                         return@addOnSuccessListener
                     }
 
@@ -542,9 +614,9 @@ class RestAccessibilityService : AccessibilityService() {
                     if (stuckCount >= 2) {
                         stuckCount = 0
                         tapBackButton(screenWidth, screenHeight)
-                        scheduleNextScan(1900)
+                        scheduleNextScan(2200)
                     } else {
-                        scheduleNextScan(1900)
+                        scheduleNextScan(2200)
                     }
                 } finally {
                     try {
@@ -560,7 +632,7 @@ class RestAccessibilityService : AccessibilityService() {
                         bitmap.recycle()
                     }
                 } catch (_: Exception) {}
-                scheduleNextScan(2200)
+                scheduleNextScan(2500)
             }
     }
 
@@ -599,7 +671,7 @@ class RestAccessibilityService : AccessibilityService() {
             lineTo(endX, endY)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 480))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 520))
             .build()
         dispatchGesture(gesture, null, null)
     }
