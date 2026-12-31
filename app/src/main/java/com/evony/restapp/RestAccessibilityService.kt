@@ -2,8 +2,9 @@ package com.evony.restapp
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
@@ -11,296 +12,233 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.util.DisplayMetrics
-import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.util.concurrent.Executors
+import java.util.regex.Pattern
 import kotlin.random.Random
 
 class RestAccessibilityService : AccessibilityService() {
 
     private lateinit var windowManager: WindowManager
     private var floatingView: View? = null
-    private lateinit var toggleButton: TextView
-    private lateinit var marchesText: TextView
+    private lateinit var startStopBtn: Button
+    private lateinit var modeBtn: Button
+    private lateinit var presetBtn: Button
+    private lateinit var iscoutBtn: Button
     private lateinit var statusText: TextView
-    private val presetButtons = mutableListOf<TextView>()
 
-    private var isRestOn = false
-    private var marchCount = 0
-    private var selectedPreset = "AUTO"
-    private var autoPresetIndex = 0
-    private val presetList = listOf("I", "II", "III", "IV", "V", "VI")
+    private var isRunning = false
+    private var currentMode = 0
+    private val modes = listOf("MODE: JOIN + iSCOUT", "MODE: ONLY JOIN", "MODE: ONLY iSCOUT")
 
-    private var isScanning = false
-    private var lastMarchTime = 0L
-    private var stuckCounter = 0
+    private var selectedPreset = 1
+    private var autoRotatePreset = true
+    private val romanPresets = listOf("I", "II", "III", "IV", "V", "VI")
+
+    private val skipBossKeywords = listOf(
+        "Behemoth King",
+        "Thunder Scorpion",
+        "Scorpion King",
+        "Bird of Hurricane",
+        "Lord of Lava",
+        "Silver Lionheart",
+        "Lionheart Knight",
+        "Obsidian",
+        "Mica",
+        "Cinnabar",
+        "Alliance Boss"
+    )
+
+    private var pendingIscoutX: String? = null
+    private var pendingIscoutY: String? = null
+
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
-
-    private var screenWidth = 1080
-    private var screenHeight = 2400
-
-    private val blockedKeywords = listOf(
-        "world boss",
-        "alliance boss",
-        "join alliance war",
-        "alliance war",
-        "behemoth king",
-        "bird of hurricane",
-        "thunder scorpion",
-        "lord of lava",
-        "silver lionheart knight",
-        "lionheart knight",
-        "obsidian",
-        "mica",
-        "cinnabar"
-    )
+    private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        Toast.makeText(this, "Rally Automation Ready!", Toast.LENGTH_SHORT).show()
+        createFloatingDashboard()
+    }
+
+    private fun createFloatingDashboard() {
+        if (floatingView != null) return
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        updateScreenMetrics()
-        createFloatingPanel()
-        startHumanLoop()
-    }
 
-    private fun updateScreenMetrics() {
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
-        screenWidth = metrics.widthPixels
-        screenHeight = metrics.heightPixels
-    }
-
-    private fun createRoundedBg(fillColorHex: String, radiusPx: Float, strokeColorHex: String? = null): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = radiusPx
-            setColor(Color.parseColor(fillColorHex))
-            if (strokeColorHex != null) {
-                setStroke(2, Color.parseColor(strokeColorHex))
-            }
+        val bgDrawable = GradientDrawable().apply {
+            setColor(0xDD121629.toInt())
+            cornerRadius = 24f
+            setStroke(2, 0xFF3B82F6.toInt())
         }
-    }
 
-    private fun createFloatingPanel() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = createRoundedBg("#88121812", 36f, "#55FFFFFF")
-            setPadding(24, 16, 24, 16)
+            background = bgDrawable
+            setPadding(24, 18, 24, 18)
         }
 
-        toggleButton = TextView(this).apply {
-            text = "REST: OFF"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            gravity = Gravity.CENTER
-            background = createRoundedBg("#CCB71C1C", 24f)
-            setPadding(28, 10, 28, 10)
-            setOnClickListener {
-                isRestOn = !isRestOn
-                stuckCounter = 0
-                updatePanelUI()
-            }
-        }
-
-        marchesText = TextView(this).apply {
-            text = "Marches: 0"
-            setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, 6, 0, 2)
+        val titleText = TextView(this).apply {
+            text = "⚔️ RALLY AUTOMATION"
+            setTextColor(0xFF60A5FA.toInt())
+            textSize = 11f
         }
 
         statusText = TextView(this).apply {
-            text = "Offline Ready"
-            setTextColor(Color.parseColor("#E0E0E0"))
-            textSize = 10f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 6)
+            text = "Status: Ready"
+            setTextColor(0xFF34D399.toInt())
+            textSize = 11f
+            setPadding(0, 4, 0, 10)
         }
 
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
-        val options = listOf("A", "I", "II", "III", "IV", "V", "VI")
-        for (opt in options) {
-            val btn = TextView(this).apply {
-                text = opt
-                textSize = 10f
-                setTextColor(Color.WHITE)
-                setPadding(12, 6, 12, 6)
-                background = createRoundedBg(if (opt == "A") "#CC2E7D32" else "#6637474F", 16f)
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    setMargins(3, 0, 3, 0)
-                }
-                layoutParams = lp
-                setOnClickListener {
-                    selectedPreset = if (opt == "A") "AUTO" else opt
-                    refreshPresetColors()
+        startStopBtn = Button(this).apply {
+            text = "▶ START BOT"
+            textSize = 11f
+            setBackgroundColor(0xFFDC2626.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener {
+                isRunning = !isRunning
+                if (isRunning) {
+                    text = "⏸ STOP BOT"
+                    setBackgroundColor(0xFF16A34A.toInt())
+                    statusText.text = "Status: Scanning..."
+                    startLoop()
+                } else {
+                    text = "▶ START BOT"
+                    setBackgroundColor(0xFFDC2626.toInt())
+                    statusText.text = "Status: Paused"
+                    handler.removeCallbacksAndMessages(null)
                 }
             }
-            presetButtons.add(btn)
-            presetRow.addView(btn)
         }
 
-        layout.addView(toggleButton)
-        layout.addView(marchesText)
+        modeBtn = Button(this).apply {
+            text = modes[currentMode]
+            textSize = 10f
+            setOnClickListener {
+                currentMode = (currentMode + 1) % modes.size
+                text = modes[currentMode]
+            }
+        }
+
+        presetBtn = Button(this).apply {
+            text = "PRESET: AUTO (I-VI)"
+            textSize = 10f
+            setOnClickListener {
+                if (autoRotatePreset) {
+                    autoRotatePreset = false
+                    selectedPreset = 1
+                    text = "PRESET: FIXED I"
+                } else if (selectedPreset < 6) {
+                    selectedPreset++
+                    text = "PRESET: FIXED ${romanPresets[selectedPreset - 1]}"
+                } else {
+                    autoRotatePreset = true
+                    text = "PRESET: AUTO (I-VI)"
+                }
+            }
+        }
+
+        iscoutBtn = Button(this).apply {
+            text = "📍 PASTE iSCOUT COORDS"
+            textSize = 10f
+            setBackgroundColor(0xFF2563EB.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            setOnClickListener {
+                readIscoutFromClipboard()
+            }
+        }
+
+        layout.addView(titleText)
         layout.addView(statusText)
-        layout.addView(presetRow)
-
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-        }
+        layout.addView(startStopBtn)
+        layout.addView(modeBtn)
+        layout.addView(presetBtn)
+        layout.addView(iscoutBtn)
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 110
+            gravity = Gravity.TOP or Gravity.START
+            x = 30
+            y = 200
         }
 
-        var initialX = 0
-        var initialY = 0
-        var initialTouchX = 0f
-        var initialTouchY = 0f
+        layout.setOnTouchListener(object : View.OnTouchListener {
+            private var initialX = 0
+            private var initialY = 0
+            private var initialTouchX = 0f
+            private var initialTouchY = 0f
 
-        layout.setOnTouchListener { _, event ->
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    initialX = params.x
-                    initialY = params.y
-                    initialTouchX = event.rawX
-                    initialTouchY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    params.x = initialX + (event.rawX - initialTouchX).toInt()
-                    params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(layout, params)
-                    true
-                }
-                else -> false
-            }
-        }
-
-        floatingView = layout
-        windowManager.addView(layout, params)
-    }
-
-    private fun refreshPresetColors() {
-        for (btn in presetButtons) {
-            val label = btn.text.toString()
-            val isSelected = (label == "A" && selectedPreset == "AUTO") || (label == selectedPreset)
-            btn.background = createRoundedBg(if (isSelected) "#CC2E7D32" else "#6637474F", 16f)
-        }
-    }
-
-    private fun updatePanelUI() {
-        handler.post {
-            if (isRestOn) {
-                toggleButton.text = "REST: ON"
-                toggleButton.background = createRoundedBg("#CC2E7D32", 24f)
-                statusText.text = "Scanning..."
-            } else {
-                toggleButton.text = "REST: OFF"
-                toggleButton.background = createRoundedBg("#CCB71C1C", 24f)
-                statusText.text = "Paused"
-            }
-            marchesText.text = "Marches: $marchCount"
-        }
-    }
-
-    private fun updateStatus(msg: String) {
-        handler.post { statusText.text = msg }
-    }
-
-    private fun startHumanLoop() {
-        handler.postDelayed(object : Runnable {
-            override fun run() {
-                if (isRestOn && !isScanning) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastMarchTime < Random.nextLong(7000, 12000)) {
-                        updateStatus("Resting...")
-                    } else {
-                        scanScreenSafe()
+            override fun onTouch(v: View?, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialX = params.x
+                        initialY = params.y
+                        initialTouchX = event.rawX
+                        initialTouchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        params.x = initialX + (event.rawX - initialTouchX).toInt()
+                        params.y = initialY + (event.rawY - initialTouchY).toInt()
+                        windowManager.updateViewLayout(floatingView, params)
+                        return true
                     }
                 }
-                handler.postDelayed(this, Random.nextLong(1600, 2600))
+                return false
             }
-        }, 1200)
+        })
+
+        floatingView = layout
+        windowManager.addView(floatingView, params)
     }
 
-    private fun collectAllNodes(node: AccessibilityNodeInfo?, list: MutableList<AccessibilityNodeInfo>) {
-        if (node == null) return
-        list.add(node)
-        for (i in 0 until node.childCount) {
-            collectAllNodes(node.getChild(i), list)
+    private fun readIscoutFromClipboard() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString() ?: ""
+
+        val matcher = Pattern.compile("(\\d{1,4})\\D+(\\d{1,4})").matcher(clipText)
+        if (matcher.find()) {
+            pendingIscoutX = matcher.group(1)
+            pendingIscoutY = matcher.group(2)
+            statusText.text = "iScout Target: X:$pendingIscoutX Y:$pendingIscoutY"
+            Toast.makeText(this, "Loaded iScout X:$pendingIscoutX Y:$pendingIscoutY", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Copy iScout coords first!", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun isBlockedBossNearY(nodes: List<AccessibilityNodeInfo>, targetY: Int): Boolean {
-        val cardTop = targetY - (screenHeight * 0.18f).toInt()
-        val cardBottom = targetY + (screenHeight * 0.05f).toInt()
-        val rect = Rect()
-
-        for (n in nodes) {
-            val txt = n.text?.toString()?.trim()?.lowercase() ?: ""
-            val desc = n.contentDescription?.toString()?.trim()?.lowercase() ?: ""
-            val combined = " $txt $desc "
-            if (combined.isBlank()) continue
-
-            if (blockedKeywords.any { combined.contains(it) }) {
-                n.getBoundsInScreen(rect)
-                if (!rect.isEmpty && rect.centerY() in cardTop..cardBottom) {
-                    return true
-                }
-            }
-        }
-        return false
+    private fun startLoop() {
+        if (!isRunning) return
+        captureAndAnalyzeScreen()
     }
 
-    private fun scanScreenSafe() {
+    private fun scheduleNextScan(delayMs: Long) {
+        if (!isRunning) return
+        handler.postDelayed({ startLoop() }, delayMs)
+    }
+
+    private fun captureAndAnalyzeScreen() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            updateStatus("Android 11+ required")
+            statusText.text = "Need Android 11+"
             return
-        }
-
-        isScanning = true
-        val nodes = mutableListOf<AccessibilityNodeInfo>()
-        rootInActiveWindow?.let { collectAllNodes(it, nodes) }
-
-        for (n in nodes) {
-            val txt = n.text?.toString()?.trim()?.lowercase() ?: ""
-            if (txt.contains("join alliance war")) {
-                updateStatus("Exiting War Detail...")
-                handler.postDelayed({
-                    performHumanClick(screenWidth * 0.06f, screenHeight * 0.065f)
-                    isScanning = false
-                }, Random.nextLong(350, 750))
-                return
-            }
         }
 
         takeScreenshot(
@@ -308,222 +246,175 @@ class RestAccessibilityService : AccessibilityService() {
             executor,
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
-                    try {
-                        val hb = screenshot.hardwareBuffer
-                        val cs = screenshot.colorSpace
-                        val bitmap = Bitmap.wrapHardwareBuffer(hb, cs)?.copy(Bitmap.Config.ARGB_8888, false)
-                        hb.close()
+                    val hardwareBitmap = Bitmap.wrapHardwareBuffer(
+                        screenshot.hardwareBuffer,
+                        screenshot.colorSpace
+                    )
+                    val bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                    screenshot.hardwareBuffer.close()
 
-                        if (bitmap != null) {
-                            analyzeBitmapWithFilters(bitmap, nodes)
-                            bitmap.recycle()
-                        } else {
-                            isScanning = false
-                        }
-                    } catch (e: Exception) {
-                        Log.e("EvonySafe", "Error: ${e.message}")
-                        isScanning = false
+                    if (bitmap != null) {
+                        processScreenVision(bitmap)
+                    } else {
+                        scheduleNextScan(2500)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    isScanning = false
+                    handler.post { statusText.text = "Capture retry ($errorCode)" }
+                    scheduleNextScan(3000)
                 }
             }
         )
     }
 
-    private fun isEvonyGreenButton(pixel: Int): Boolean {
-        val r = Color.red(pixel)
-        val g = Color.green(pixel)
-        val b = Color.blue(pixel)
-        return (g > 95 && g > r + 25 && g > b + 35)
-    }
+    private fun processScreenVision(bitmap: Bitmap) {
+        val screenWidth = bitmap.width
+        val screenHeight = bitmap.height
 
-    private fun isEvonyGoldMarchButton(pixel: Int): Boolean {
-        val r = Color.red(pixel)
-        val g = Color.green(pixel)
-        val b = Color.blue(pixel)
-        // Golden/Yellow March button (Red high, Green medium-high, Blue very low)
-        return (r > 130 && g in 80..185 && b < 80 && r > b + 75)
-    }
+        val image = InputImage.fromBitmap(bitmap, 0)
+        recognizer.process(image)
+            .addOnSuccessListener { visionText ->
+                val validJoinBoxes = mutableListOf<Rect>()
+                val skipBossBoxes = mutableListOf<Rect>()
+                val monsterBadgeBoxes = mutableListOf<Rect>()
+                val pvpCityBadgeBoxes = mutableListOf<Rect>()
+                var marchBox: Rect? = null
+                var selectPresetBox: Rect? = null
 
-    private fun isEvonyBlueButton(pixel: Int): Boolean {
-        val r = Color.red(pixel)
-        val g = Color.green(pixel)
-        val b = Color.blue(pixel)
-        return (b > 110 && b > r + 35)
-    }
+                for (block in visionText.textBlocks) {
+                    val blockText = block.text.trim()
+                    if (blockText.contains("Auto", ignoreCase = true)) continue
 
-    private fun isWorldOrAllianceBossBannerColor(bmp: Bitmap, w: Int, h: Int, joinY: Int): Boolean {
-        val tagY = (joinY - (h * 0.055f)).toInt().coerceIn(1, h - 1)
-        val tagX = (w * 0.45f).toInt()
-        val px = bmp.getPixel(tagX, tagY)
-        val r = Color.red(px)
-        val g = Color.green(px)
-        val b = Color.blue(px)
-        if (b > g + 25 && r > g + 15) return true
-        return false
-    }
+                    for (line in block.lines) {
+                        val text = line.text.trim()
+                        val box = line.boundingBox ?: continue
 
-    private fun analyzeBitmapWithFilters(bmp: Bitmap, nodes: List<AccessibilityNodeInfo>) {
-        val w = bmp.width
-        val h = bmp.height
+                        if (text.contains("Boss Monster", ignoreCase = true) ||
+                            text.equals("Monster", ignoreCase = true)) {
+                            monsterBadgeBoxes.add(box)
+                        }
 
-        // 1. MARCH SETUP SCREEN (Bottom right GOLDEN "March" button at x ~ 76%, y ~ 95%)
-        val marchX = (w * 0.76f).toInt()
-        val marchY = (h * 0.952f).toInt()
-        val marchLeftX = (w * 0.62f).toInt()
-        if (isEvonyGoldMarchButton(bmp.getPixel(marchX, marchY)) &&
-            isEvonyGoldMarchButton(bmp.getPixel(marchLeftX, marchY)) &&
-            !isEvonyGreenButton(bmp.getPixel((w * 0.25f).toInt(), marchY))
-        ) {
-            stuckCounter = 0
-            selectPresetAndMarchHuman(w, h, marchX.toFloat(), marchY.toFloat())
-            return
-        }
+                        if (text.equals("City", ignoreCase = true) ||
+                            text.contains("Subordinate", ignoreCase = true) ||
+                            text.contains("Throne", ignoreCase = true)) {
+                            pvpCityBadgeBoxes.add(box)
+                        }
 
-        // 2. STAMINA POP-UP (Bag 'Use' green button only, NEVER blue Gem buttons)
-        val staminaX = (w * 0.76f).toInt()
-        val staminaRows = listOf(0.42f, 0.53f, 0.64f)
-        var foundBlueGemOnly = false
-        for (rowRatio in staminaRows) {
-            val sy = (h * rowRatio).toInt()
-            val px = bmp.getPixel(staminaX, sy)
-            if (isEvonyGreenButton(px)) {
-                val popUpCardPx = bmp.getPixel((w * 0.25f).toInt(), sy)
-                if (Color.red(popUpCardPx) in 35..120 && Color.green(popUpCardPx) in 30..110) {
-                    stuckCounter = 0
-                    updateStatus("Refilling Stamina...")
-                    handler.postDelayed({
-                        performHumanClick(staminaX.toFloat(), sy.toFloat())
-                        isScanning = false
-                    }, Random.nextLong(450, 900))
-                    return
-                }
-            } else if (isEvonyBlueButton(px)) {
-                foundBlueGemOnly = true
-            }
-        }
-        if (foundBlueGemOnly) {
-            isRestOn = false
-            updatePanelUI()
-            updateStatus("No Bag Stamina!")
-            isScanning = false
-            return
-        }
+                        if (skipBossKeywords.any { text.contains(it, ignoreCase = true) }) {
+                            skipBossBoxes.add(box)
+                        }
 
-        // 3. ALLIANCE WAR RALLY LIST (Green "Join" buttons at x ~ 84%, y from 26% to 83%)
-        val joinX = (w * 0.84f).toInt()
-        val startY = (h * 0.26f).toInt()
-        val endY = (h * 0.83f).toInt()
-        val stepY = (h * 0.015f).toInt().coerceAtLeast(10)
+                        if (text.equals("Join", ignoreCase = true) &&
+                            box.centerY() < screenHeight * 0.88) {
+                            validJoinBoxes.add(box)
+                        }
 
-        var y = startY
-        while (y <= endY) {
-            val px = bmp.getPixel(joinX, y)
-            if (isEvonyGreenButton(px) &&
-                isEvonyGreenButton(bmp.getPixel((w * 0.78f).toInt(), y)) &&
-                isEvonyGreenButton(bmp.getPixel((w * 0.90f).toInt(), y))
-            ) {
-                val blockedByText = isBlockedBossNearY(nodes, y)
-                val blockedByTag = isWorldOrAllianceBossBannerColor(bmp, w, h, y)
+                        if (text.equals("March", ignoreCase = true)) {
+                            marchBox = box
+                        }
 
-                if (blockedByText || blockedByTag) {
-                    updateStatus("Skipped Boss...")
-                    y += (h * 0.14f).toInt()
-                    continue
+                        if (text.contains("Select a Preset", ignoreCase = true) ||
+                            text.contains("Select a", ignoreCase = true)) {
+                            selectPresetBox = box
+                        }
+                    }
                 }
 
-                stuckCounter = 0
-                updateStatus("Joining Rally...")
-                val clickY = y.toFloat()
-                handler.postDelayed({
-                    performHumanClick(joinX.toFloat(), clickY)
-                    isScanning = false
-                }, Random.nextLong(400, 950))
-                return
+                if (marchBox != null) {
+                    val targetRoman = romanPresets[selectedPreset - 1]
+
+                    if (selectPresetBox != null) {
+                        val slotWidth = screenWidth / 8.0f
+                        val presetX = (slotWidth * (selectedPreset - 0.5f))
+                        val presetY = selectPresetBox.top - (selectPresetBox.height() * 1.4f)
+
+                        statusText.text = "Selecting Preset $targetRoman..."
+                        tapAt(presetX, presetY)
+
+                        handler.postDelayed({
+                            tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                            statusText.text = "Marched! [Preset $targetRoman]"
+                            if (autoRotatePreset) {
+                                selectedPreset = if (selectedPreset >= 6) 1 else selectedPreset + 1
+                            }
+                            scheduleNextScan(Random.nextLong(5500, 7500))
+                        }, 1100)
+                        return@addOnSuccessListener
+                    } else {
+                        statusText.text = "Clicking March..."
+                        tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                        scheduleNextScan(Random.nextLong(5500, 7500))
+                        return@addOnSuccessListener
+                    }
+                }
+
+                if ((currentMode == 0 || currentMode == 1) && validJoinBoxes.isNotEmpty()) {
+                    val sortedJoins = validJoinBoxes.sortedBy { it.top }
+
+                    for (joinBox in sortedJoins) {
+                        val isCityPvp = pvpCityBadgeBoxes.any { cityBox ->
+                            val verticalDistance = joinBox.centerY() - cityBox.centerY()
+                            verticalDistance in 0..(screenHeight * 0.16).toInt()
+                        }
+                        if (isCityPvp) {
+                            statusText.text = "Skipped City PvP Rally!"
+                            continue
+                        }
+
+                        val isMonsterRally = monsterBadgeBoxes.any { badgeBox ->
+                            val verticalDistance = joinBox.centerY() - badgeBox.centerY()
+                            verticalDistance in 0..(screenHeight * 0.16).toInt()
+                        }
+                        if (!isMonsterRally) {
+                            statusText.text = "Skipped Non-Monster Rally!"
+                            continue
+                        }
+
+                        val isSkippedBoss = skipBossBoxes.any { bossBox ->
+                            val verticalDistance = joinBox.centerY() - bossBox.centerY()
+                            verticalDistance in 0..(screenHeight * 0.22).toInt()
+                        }
+                        if (isSkippedBoss) {
+                            statusText.text = "Skipped World/Alliance Boss"
+                            continue
+                        }
+
+                        statusText.text = "Joining Boss Monster!"
+                        tapAt(joinBox.centerX().toFloat(), joinBox.centerY().toFloat())
+                        scheduleNextScan(Random.nextLong(1600, 2200))
+                        return@addOnSuccessListener
+                    }
+                }
+
+                statusText.text = "Watching rallies..."
+                scheduleNextScan(Random.nextLong(2200, 3200))
             }
-            y += stepY
-        }
-
-        // 4. POP-UP / STUCK HANDLER
-        stuckCounter++
-        if (stuckCounter >= 5) {
-            stuckCounter = 0
-            updateStatus("Closing popup...")
-            handler.postDelayed({
-                performHumanClick(w * 0.06f, h * 0.065f)
-                isScanning = false
-            }, Random.nextLong(400, 850))
-        } else {
-            updateStatus("Watching...")
-            isScanning = false
-        }
+            .addOnFailureListener {
+                statusText.text = "Retrying scan..."
+                scheduleNextScan(2500)
+            }
     }
 
-    private fun selectPresetAndMarchHuman(w: Int, h: Int, marchX: Float, marchY: Float) {
-        val target = if (selectedPreset == "AUTO") {
-            presetList[autoPresetIndex % presetList.size]
-        } else {
-            selectedPreset
-        }
-
-        // Exact X positions of preset icons I to VI from screenshot
-        val presetXRatio = when (target) {
-            "I" -> 0.105f
-            "II" -> 0.215f
-            "III" -> 0.325f
-            "IV" -> 0.435f
-            "V" -> 0.545f
-            "VI" -> 0.655f
-            else -> 0.105f
-        }
-        val presetY = h * 0.142f
-
-        updateStatus("Preset $target...")
-        handler.postDelayed({
-            performHumanClick(w * presetXRatio, presetY)
-
-            handler.postDelayed({
-                performHumanClick(marchX, marchY)
-                marchCount++
-                lastMarchTime = System.currentTimeMillis()
-                if (selectedPreset == "AUTO") autoPresetIndex++
-                updatePanelUI()
-                updateStatus("March Sent!")
-                isScanning = false
-            }, Random.nextLong(550, 1050))
-        }, Random.nextLong(450, 850))
-    }
-
-    private fun performHumanClick(x: Float, y: Float) {
-        val startX = (x + Random.nextInt(-6, 7)).coerceIn(1f, screenWidth - 1f)
-        val startY = (y + Random.nextInt(-6, 7)).coerceIn(1f, screenHeight - 1f)
-        val endX = (startX + Random.nextInt(-2, 3)).coerceIn(1f, screenWidth - 1f)
-        val endY = (startY + Random.nextInt(-2, 3)).coerceIn(1f, screenHeight - 1f)
-
-        val path = Path().apply {
-            moveTo(startX, startY)
-            lineTo(endX, endY)
-        }
-        val pressDuration = Random.nextLong(55, 135)
-        val stroke = GestureDescription.StrokeDescription(path, 0, pressDuration)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+    private fun tapAt(x: Float, y: Float) {
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 80))
+            .build()
         dispatchGesture(gesture, null, null)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // 100% Offline Human Engine
-    }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {
-        isRestOn = false
-        updatePanelUI()
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
         floatingView?.let { windowManager.removeView(it) }
     }
 }
