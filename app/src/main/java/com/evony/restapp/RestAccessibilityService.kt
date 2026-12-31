@@ -319,10 +319,8 @@ class RestAccessibilityService : AccessibilityService() {
                     var isMarchQueueFull = false
                     var hasWarningOrEmpty = false
                     var hasEmptyGeneralSlot = false
+                    var hasGeneralPresentInBox = false
                     var detectedTroops: Long = -1L
-
-                    var hasMainGeneralInBox = false
-                    var hasAssistantGeneralInBox = false
 
                     var allianceWordBox: Rect? = null
                     var mailWordBox: Rect? = null
@@ -402,8 +400,9 @@ class RestAccessibilityService : AccessibilityService() {
                                 validJoinBoxes.add(box)
                             }
 
+                            // नीचे वाला असली March बटन (0.80 से नीचे)
                             if (text.equals("March", ignoreCase = true) &&
-                                box.centerY() > screenHeight * 0.85) {
+                                box.centerY() > screenHeight * 0.80) {
                                 marchBox = box
                             }
 
@@ -411,18 +410,17 @@ class RestAccessibilityService : AccessibilityService() {
                                 selectPresetBox = box
                             }
 
-                            // खाली जनरल स्लॉट की पहचान ("Select a Main General.", "Assistant General", आदि)
+                            // खाली जनरल स्लॉट की पहचान ("Select a Main General.", आदि)
                             if (text.contains("Select a Main General", ignoreCase = true) ||
                                 text.contains("Select a General", ignoreCase = true) ||
                                 text.contains("Select General", ignoreCase = true) ||
                                 text.contains("Select an Assistant", ignoreCase = true) ||
                                 text.contains("Select Assistant", ignoreCase = true) ||
-                                text.equals("Assistant General", ignoreCase = true) ||
                                 text.contains("No General", ignoreCase = true)) {
                                 hasEmptyGeneralSlot = true
                             }
 
-                            // General Box (Y = 0.41 से 0.56) में Main और Assistant दोनों Generals की उपस्थिति जांचें
+                            // General Box (Y = 0.41 से 0.56) में General नाम या Lv. मौजूद है या नहीं
                             if (box.centerY() in (screenHeight * 0.41).toInt()..(screenHeight * 0.56).toInt()) {
                                 val isPlaceholder = text.contains("Select", ignoreCase = true) ||
                                         text.contains("Main General", ignoreCase = true) ||
@@ -430,11 +428,7 @@ class RestAccessibilityService : AccessibilityService() {
                                         text == "+"
 
                                 if (!isPlaceholder && text.length >= 2) {
-                                    if (box.centerX() < screenWidth * 0.52) {
-                                        hasMainGeneralInBox = true
-                                    } else {
-                                        hasAssistantGeneralInBox = true
-                                    }
+                                    hasGeneralPresentInBox = true
                                 }
                             }
 
@@ -448,7 +442,7 @@ class RestAccessibilityService : AccessibilityService() {
                             }
 
                             // नीचे वाले मार्च बार में सटीक ट्रूप संख्या पढ़ें
-                            if (box.centerY() > screenHeight * 0.82) {
+                            if (box.centerY() > screenHeight * 0.80) {
                                 val match = troopSlashRegex.find(text)
                                 if (match != null) {
                                     val count = match.groupValues[1].replace(",", "").toLongOrNull()
@@ -469,32 +463,35 @@ class RestAccessibilityService : AccessibilityService() {
                         return@addOnSuccessListener
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> हमेशा 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करें
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 के क्रम में चेक करके March दबाएं
                     if (marchBox != null) {
                         stuckCount = 0
 
                         if (tappedPresetOnCurrentMarch) {
-                            // जाँचें कि अभी टैप किए गए Preset (1..6) में दोनों Generals और Troops मौजूद हैं या नहीं
-                            val hasBothGenerals = hasMainGeneralInBox && hasAssistantGeneralInBox
+                            // शर्तें:
+                            // 1) "Select a Main General." या कोई खाली स्लॉट न हो
+                            // 2) General बॉक्स में General मौजूद हो
+                            // 3) कोई warning न हो
+                            // 4) Troops 1 से 10 के बीच हों (0 या हज़ारों default troops न हों)
                             val isValidPresetReady = !hasEmptyGeneralSlot &&
+                                    hasGeneralPresentInBox &&
                                     !hasWarningOrEmpty &&
-                                    hasBothGenerals &&
                                     detectedTroops in 1L..10L
 
                             if (isValidPresetReady) {
-                                // यह Preset उपलब्ध है -> सुरक्षित March दबाएं और अगले मार्च के लिए फिर से 1 से रीसेट करें
+                                // सभी शर्तें पूरी! अब नीचे वाले March बटन पर क्लिक करें
                                 tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
                                 checkingPresetIndex = 1
                                 tappedPresetOnCurrentMarch = false
                                 scheduleNextScan(Random.nextLong(5500, 7200))
                                 return@addOnSuccessListener
                             } else {
-                                // यह Preset उपलब्ध नहीं है (जनरल नहीं दिख रहा) -> इसे न भेजें, अगला Preset (1->2->3->4->5->6) चेक करें
+                                // यह Preset उपलब्ध नहीं है -> अगला Preset (1->2->3->4->5->6) चेक करें
                                 tappedPresetOnCurrentMarch = false
                                 checkingPresetIndex++
 
                                 if (checkingPresetIndex > 6) {
-                                    // 1 से 6 तक सभी चेक हो गए और कोई भी उपलब्ध नहीं मिला -> Back दबाएं और 12-15 सेकंड रुकें
+                                    // 1 से 6 तक सभी चेक हो गए और कोई उपलब्ध नहीं मिला -> Back दबाएं और 12-15 सेकंड रुकें
                                     checkingPresetIndex = 1
                                     tapBackButton(screenWidth, screenHeight)
                                     scheduleNextScan(Random.nextLong(12000L, 15000L))
@@ -524,7 +521,6 @@ class RestAccessibilityService : AccessibilityService() {
                         scheduleNextScan(1200L)
                         return@addOnSuccessListener
                     } else {
-                        // मार्च स्क्रीन से बाहर आने पर हमेशा 1 से शुरू होने के लिए रीसेट करें
                         checkingPresetIndex = 1
                         tappedPresetOnCurrentMarch = false
                     }
