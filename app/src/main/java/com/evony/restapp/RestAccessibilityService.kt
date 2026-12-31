@@ -29,16 +29,21 @@ class RestAccessibilityService : AccessibilityService() {
 
     private lateinit var windowManager: WindowManager
     private var floatingView: View? = null
+    private var dimOverlayView: View? = null
     private lateinit var capsuleBtn: TextView
 
+    @Volatile
     private var isRunning = false
+
+    @Volatile
     private var isProcessing = false
 
-    // 6 March Presets (I se VI auto-rotate)
-    private var selectedPreset = 1
-    private val romanPresets = listOf("I", "II", "III", "IV", "V", "VI")
+    // Strict 6 March Presets (1 = I, 2 = II, 3 = III, 4 = IV, 5 = V, 6 = VI)
+    private var currentCheckingPreset = 1
+    private var lastTappedPreset = -1
+    private var initialDefaultTroops: Long = -1L
 
-    // Auto-Scroll Tracking (3 steps taaki 1 se 6 tak sabhi rallies cover hon aur list refresh ho)
+    // Auto-Scroll Tracking
     private var scrollStep = 0
     private var scrollingDown = true
     private var stuckCount = 0
@@ -64,8 +69,39 @@ class RestAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         Toast.makeText(this, "Evony Capsule Ready!", Toast.LENGTH_SHORT).show()
+        createDimOverlay()
         createFloatingCapsule()
+    }
+
+    // बैटरी बचाने के लिए पूरी स्क्रीन को Dim करने वाला काला ओवरले (जिसके आर-पार टच काम करता है)
+    private fun createDimOverlay() {
+        if (dimOverlayView != null) return
+
+        val blackScreen = View(this).apply {
+            setBackgroundColor(0xD8000000.toInt()) // 85% Dark Black Dimmer (AMOLED Battery Saver)
+            visibility = View.GONE
+        }
+
+        val dimParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+
+        dimOverlayView = blackScreen
+        windowManager.addView(dimOverlayView, dimParams)
+    }
+
+    private fun setScreenDimmed(dimmed: Boolean) {
+        handler.post {
+            dimOverlayView?.visibility = if (dimmed) View.VISIBLE else View.GONE
+        }
     }
 
     private fun updateCapsuleAppearance() {
@@ -74,81 +110,85 @@ class RestAccessibilityService : AccessibilityService() {
             val bg = capsuleBtn.background as? GradientDrawable
             if (isRunning) {
                 capsuleBtn.text = "⏸ STOP"
-                bg?.setColor(0x8816A34A.toInt()) // Semi-transparent Green
-                bg?.setStroke(2, 0xCC4ADE80.toInt())
+                bg?.setColor(0xBB16A34A.toInt()) // Semi-transparent Green
+                bg?.setStroke(3, 0xFF4ADE80.toInt())
             } else {
                 capsuleBtn.text = "▶ ON"
-                bg?.setColor(0x88DC2626.toInt()) // Semi-transparent Red
-                bg?.setStroke(2, 0xCCF87171.toInt())
+                bg?.setColor(0xBBDC2626.toInt()) // Semi-transparent Red
+                bg?.setStroke(3, 0xFFF87171.toInt())
             }
         }
     }
 
     private fun createFloatingCapsule() {
         if (floatingView != null) return
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val capsuleBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 100f
-            setColor(0x88DC2626.toInt()) // Semi-transparent Red
-            setStroke(2, 0xCCF87171.toInt())
+            setColor(0xBBDC2626.toInt()) // Semi-transparent Red
+            setStroke(3, 0xFFF87171.toInt())
         }
 
         capsuleBtn = TextView(this).apply {
             text = "▶ ON"
-            textSize = 12f
+            textSize = 13f
             setTextColor(0xFFFFFFFF.toInt())
             gravity = Gravity.CENTER
             background = capsuleBg
-            setPadding(34, 16, 34, 16)
+            setPadding(44, 22, 44, 22)
+            isClickable = true
+            isFocusable = false
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 20
-            y = 220
+            x = 24
+            y = 240
         }
 
-        // Drag + Tap handling (साइड में खिसकाने और ON/STOP करने के लिए)
+        // 100% Reliable Tap + Drag Listener (खेलते समय तुरंत STOP और आराम करते समय तुरंत ON)
         capsuleBtn.setOnTouchListener(object : View.OnTouchListener {
             private var initialX = 0
             private var initialY = 0
             private var initialTouchX = 0f
             private var initialTouchY = 0f
-            private var isDragging = false
+            private var hasMoved = false
 
             override fun onTouch(v: View?, event: MotionEvent): Boolean {
-                when (event.action) {
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initialX = params.x
                         initialY = params.y
                         initialTouchX = event.rawX
                         initialTouchY = event.rawY
-                        isDragging = false
+                        hasMoved = false
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = (event.rawX - initialTouchX).toInt()
                         val dy = (event.rawY - initialTouchY).toInt()
-                        if (abs(dx) > 8 || abs(dy) > 8) {
-                            isDragging = true
+                        if (abs(dx) > 30 || abs(dy) > 30) {
+                            hasMoved = true
                         }
-                        if (isDragging) {
+                        if (hasMoved) {
                             params.x = initialX + dx
                             params.y = initialY + dy
-                            windowManager.updateViewLayout(floatingView, params)
+                            try {
+                                windowManager.updateViewLayout(floatingView, params)
+                            } catch (_: Exception) {}
                         }
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!isDragging) {
+                        if (!hasMoved) {
+                            v?.performClick()
                             toggleBot()
                         }
                         return true
@@ -164,19 +204,27 @@ class RestAccessibilityService : AccessibilityService() {
 
     private fun toggleBot() {
         isRunning = !isRunning
+        handler.removeCallbacksAndMessages(null)
         updateCapsuleAppearance()
+        setScreenDimmed(isRunning)
+
         if (isRunning) {
             scrollStep = 0
             scrollingDown = true
             stuckCount = 0
+            resetPresetState()
             isProcessing = false
-            Toast.makeText(this, "Bot Started (Presets I-VI)", Toast.LENGTH_SHORT).show()
             startLoop()
         } else {
             isProcessing = false
-            handler.removeCallbacksAndMessages(null)
-            Toast.makeText(this, "Bot Stopped", Toast.LENGTH_SHORT).show()
+            resetPresetState()
         }
+    }
+
+    private fun resetPresetState() {
+        currentCheckingPreset = 1
+        lastTappedPreset = -1
+        initialDefaultTroops = -1L
     }
 
     private fun startLoop() {
@@ -192,8 +240,11 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun captureAndAnalyzeScreen() {
+        if (!isRunning) {
+            isProcessing = false
+            return
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Toast.makeText(this, "Android 11+ Required", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -205,13 +256,13 @@ class RestAccessibilityService : AccessibilityService() {
             object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     var hardwareBitmap: Bitmap? = null
-                    var bitmap: Bitmap? = null
+                    var fullBitmap: Bitmap? = null
                     try {
                         hardwareBitmap = Bitmap.wrapHardwareBuffer(
                             screenshot.hardwareBuffer,
                             screenshot.colorSpace
                         )
-                        bitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+                        fullBitmap = hardwareBitmap?.copy(Bitmap.Config.ARGB_8888, false)
                     } catch (e: Exception) {
                         e.printStackTrace()
                     } finally {
@@ -223,28 +274,61 @@ class RestAccessibilityService : AccessibilityService() {
                         } catch (_: Exception) {}
                     }
 
-                    if (bitmap != null) {
-                        processScreenVision(bitmap)
+                    if (!isRunning) {
+                        try { fullBitmap?.recycle() } catch (_: Exception) {}
+                        isProcessing = false
+                        return
+                    }
+
+                    if (fullBitmap != null) {
+                        processScreenVision(fullBitmap)
                     } else {
-                        scheduleNextScan(2200)
+                        scheduleNextScan(2400)
                     }
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    scheduleNextScan(2500)
+                    scheduleNextScan(2600)
                 }
             }
         )
     }
 
     private fun processScreenVision(bitmap: Bitmap) {
+        if (!isRunning) {
+            try { if (!bitmap.isRecycled) bitmap.recycle() } catch (_: Exception) {}
+            isProcessing = false
+            return
+        }
+
         val screenWidth = bitmap.width
         val screenHeight = bitmap.height
 
-        val image = InputImage.fromBitmap(bitmap, 0)
+        // CPU और बैटरी बचाने के लिए इमेज को 65% स्केल पर प्रोसेस करें और कोऑर्डिनेट्स वापस 100% पर मैप करें
+        val scale = 0.65f
+        val scaledBitmap = try {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (screenWidth * scale).toInt(),
+                (screenHeight * scale).toInt(),
+                true
+            )
+        } catch (_: Exception) {
+            bitmap
+        }
+
+        if (scaledBitmap != bitmap) {
+            try { if (!bitmap.isRecycled) bitmap.recycle() } catch (_: Exception) {}
+        }
+
+        val invScale = 1.0f / scale
+        val image = InputImage.fromBitmap(scaledBitmap, 0)
+
         recognizer.process(image)
             .addOnSuccessListener { visionText ->
                 try {
+                    if (!isRunning) return@addOnSuccessListener
+
                     val validJoinBoxes = mutableListOf<Rect>()
                     val skipBossBoxes = mutableListOf<Rect>()
                     val monsterBadgeBoxes = mutableListOf<Rect>()
@@ -255,18 +339,31 @@ class RestAccessibilityService : AccessibilityService() {
                     var isAllianceWarMainList = false
                     var isOutsideMapOrCity = false
 
+                    var detectedTroopCount: Long = -1L
+                    var hasUnavailableWarning = false
+
                     var allianceWordBox: Rect? = null
                     var mailWordBox: Rect? = null
                     var warIconTimerBox: Rect? = null
 
                     val joinRegex = Regex("^join(\\s.*)?$", RegexOption.IGNORE_CASE)
+                    val troopSlashRegex = Regex("([0-9,]+)\\s*/\\s*([0-9,]+)")
 
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
                             val text = line.text.trim()
-                            val box = line.boundingBox ?: continue
+                            val rawBox = line.boundingBox ?: continue
+                            val box = if (scaledBitmap != bitmap) {
+                                Rect(
+                                    (rawBox.left * invScale).toInt(),
+                                    (rawBox.top * invScale).toInt(),
+                                    (rawBox.right * invScale).toInt(),
+                                    (rawBox.bottom * invScale).toInt()
+                                )
+                            } else {
+                                rawBox
+                            }
 
-                            // नीचे के Auto-Join और Battle Logs से लिस्ट की पहचान करें और उन्हें क्लिक से बाहर रखें
                             if (text.contains("Auto-Join", ignoreCase = true) ||
                                 text.contains("Auto Join", ignoreCase = true) ||
                                 text.contains("Battle Logs", ignoreCase = true)) {
@@ -280,7 +377,6 @@ class RestAccessibilityService : AccessibilityService() {
                                 isAllianceWarMainList = true
                             }
 
-                            // बाहर मैप या सिटी स्क्रीन की पहचान
                             if (text.equals("World Map", ignoreCase = true) ||
                                 text.equals("Quests", ignoreCase = true) ||
                                 text.equals("Bookmarks", ignoreCase = true) ||
@@ -288,7 +384,6 @@ class RestAccessibilityService : AccessibilityService() {
                                 isOutsideMapOrCity = true
                             }
 
-                            // बाहर से Alliance War खोलने के लिए यूनिवर्सल एंकर
                             if (box.centerX() > screenWidth * 0.78) {
                                 if (text.equals("Alliance", ignoreCase = true)) {
                                     allianceWordBox = box
@@ -300,7 +395,6 @@ class RestAccessibilityService : AccessibilityService() {
                                 }
                             }
 
-                            // रैली डिटेल पेज का नीचे वाला "Join Alliance War" बटन
                             if (text.contains("Join Alliance War", ignoreCase = true)) {
                                 joinAllianceWarDetailBox = box
                             }
@@ -320,7 +414,6 @@ class RestAccessibilityService : AccessibilityService() {
                                 skipBossBoxes.add(box)
                             }
 
-                            // 1 से 6 तक सभी रैलियों का हरा Join बटन ("Join" या "Join 00:00:11")
                             if (joinRegex.matches(text) &&
                                 !text.contains("Joined", ignoreCase = true) &&
                                 !text.contains("Auto", ignoreCase = true) &&
@@ -329,7 +422,6 @@ class RestAccessibilityService : AccessibilityService() {
                                 validJoinBoxes.add(box)
                             }
 
-                            // असली March बटन (स्क्रीन के निचले हिस्से में)
                             if (text.equals("March", ignoreCase = true) &&
                                 box.centerY() > screenHeight * 0.55) {
                                 marchBox = box
@@ -339,41 +431,81 @@ class RestAccessibilityService : AccessibilityService() {
                                 text.contains("Select a", ignoreCase = true)) {
                                 selectPresetBox = box
                             }
+
+                            if (text.contains("marching", ignoreCase = true) ||
+                                text.contains("not enough", ignoreCase = true) ||
+                                text.contains("No troops", ignoreCase = true) ||
+                                text.contains("unavailable", ignoreCase = true) ||
+                                text.contains("dispatched", ignoreCase = true)) {
+                                hasUnavailableWarning = true
+                            }
+
+                            if (box.centerY() > screenHeight * 0.72) {
+                                val match = troopSlashRegex.find(text)
+                                if (match != null) {
+                                    val count = match.groupValues[1].replace(",", "").toLongOrNull()
+                                    if (count != null) {
+                                        detectedTroopCount = count
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> प्रीसेट (I से VI) चुनें और March दबाएं
+                    // प्राथमिकता 1: मार्च स्क्रीन खुली है -> केवल आपके Preset (I-VI) में से जो उपलब्ध है वही भेजें
                     if (marchBox != null) {
                         stuckCount = 0
 
+                        if (lastTappedPreset == -1) {
+                            initialDefaultTroops = detectedTroopCount
+                            currentCheckingPreset = 1
+                        } else {
+                            val isPresetApplied = !hasUnavailableWarning &&
+                                    detectedTroopCount > 0L &&
+                                    (detectedTroopCount != initialDefaultTroops || detectedTroopCount <= 2000L)
+
+                            if (isPresetApplied) {
+                                tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
+                                resetPresetState()
+                                scheduleNextScan(Random.nextLong(5200, 7000))
+                                return@addOnSuccessListener
+                            } else {
+                                currentCheckingPreset++
+                                if (currentCheckingPreset > 6) {
+                                    resetPresetState()
+                                    tapBackButton(screenWidth, screenHeight)
+                                    scheduleNextScan(22000L)
+                                    return@addOnSuccessListener
+                                }
+                            }
+                        }
+
                         val slotWidth = screenWidth / 8.0f
-                        val presetX = (slotWidth * (selectedPreset + 0.5f))
+                        val presetX = (slotWidth * (currentCheckingPreset + 0.5f))
                         val presetY = if (selectPresetBox != null) {
                             selectPresetBox.top - (selectPresetBox.height() * 1.4f)
                         } else {
                             screenHeight * 0.165f
                         }
 
+                        lastTappedPreset = currentCheckingPreset
                         tapAt(presetX, presetY)
-
-                        handler.postDelayed({
-                            tapAt(marchBox.centerX().toFloat(), marchBox.centerY().toFloat())
-                            selectedPreset = if (selectedPreset >= 6) 1 else selectedPreset + 1
-                            scheduleNextScan(Random.nextLong(5000, 6800))
-                        }, 1050)
+                        scheduleNextScan(1150L)
                         return@addOnSuccessListener
+                    } else {
+                        resetPresetState()
                     }
 
-                    // प्राथमिकता 2: रैली डिटेल स्क्रीन ("Join Alliance War") पर अटकने का पक्का इलाज
+                    // प्राथमिकता 2: रैली डिटेल स्क्रीन ("Join Alliance War")
                     if (joinAllianceWarDetailBox != null) {
                         stuckCount = 0
                         if (skipBossBoxes.isNotEmpty() || pvpCityBadgeBoxes.isNotEmpty()) {
                             tapBackButton(screenWidth, screenHeight)
-                            scheduleNextScan(1700)
+                            scheduleNextScan(1800)
                             return@addOnSuccessListener
                         } else {
                             tapAt(joinAllianceWarDetailBox.centerX().toFloat(), joinAllianceWarDetailBox.centerY().toFloat())
-                            scheduleNextScan(1700)
+                            scheduleNextScan(1800)
                             return@addOnSuccessListener
                         }
                     }
@@ -405,7 +537,7 @@ class RestAccessibilityService : AccessibilityService() {
                             if (!isMonsterRally && !isEdgeRally) continue
 
                             tapAt(joinBox.centerX().toFloat(), joinBox.centerY().toFloat())
-                            scheduleNextScan(Random.nextLong(1500, 2100))
+                            scheduleNextScan(Random.nextLong(1600, 2200))
                             return@addOnSuccessListener
                         }
                     }
@@ -432,15 +564,15 @@ class RestAccessibilityService : AccessibilityService() {
                             }
                         }
 
-                        scheduleNextScan(2100)
+                        scheduleNextScan(2200)
                         return@addOnSuccessListener
                     }
 
-                    // प्राथमिकता 5: मेन Alliance War लिस्ट में 3 स्टेप ऊपर-नीचे स्क्रॉल करके रिफ्रेश करना और सारी रैलियां देखना
+                    // प्राथमिकता 5: मेन Alliance War लिस्ट में 3 स्टेप ऊपर-नीचे स्क्रॉल करके रिफ्रेश करना
                     if (isAllianceWarMainList) {
                         stuckCount = 0
                         performSmartListScroll(screenWidth, screenHeight)
-                        scheduleNextScan(Random.nextLong(2100, 2800))
+                        scheduleNextScan(Random.nextLong(2400, 3200))
                         return@addOnSuccessListener
                     }
 
@@ -449,35 +581,37 @@ class RestAccessibilityService : AccessibilityService() {
                     if (stuckCount >= 2) {
                         stuckCount = 0
                         tapBackButton(screenWidth, screenHeight)
-                        scheduleNextScan(1900)
+                        scheduleNextScan(2000)
                     } else {
-                        scheduleNextScan(1900)
+                        scheduleNextScan(2000)
                     }
                 } finally {
                     try {
-                        if (!bitmap.isRecycled) {
-                            bitmap.recycle()
+                        if (!scaledBitmap.isRecycled) {
+                            scaledBitmap.recycle()
                         }
                     } catch (_: Exception) {}
                 }
             }
             .addOnFailureListener {
                 try {
-                    if (!bitmap.isRecycled) {
-                        bitmap.recycle()
+                    if (!scaledBitmap.isRecycled) {
+                        scaledBitmap.recycle()
                     }
                 } catch (_: Exception) {}
-                scheduleNextScan(2200)
+                scheduleNextScan(2400)
             }
     }
 
     private fun tapBackButton(screenWidth: Int, screenHeight: Int) {
+        if (!isRunning) return
         val backX = screenWidth * 0.08f
         val backY = screenHeight * 0.055f
         tapAt(backX, backY)
     }
 
     private fun performSmartListScroll(screenWidth: Int, screenHeight: Int) {
+        if (!isRunning) return
         val midX = screenWidth * 0.50f
         val bottomY = screenHeight * 0.74f
         val topY = screenHeight * 0.34f
@@ -498,6 +632,7 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun swipeScreen(startX: Float, startY: Float, endX: Float, endY: Float) {
+        if (!isRunning) return
         val path = Path().apply {
             moveTo(startX, startY)
             lineTo(endX, endY)
@@ -509,6 +644,7 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun tapAt(x: Float, y: Float) {
+        if (!isRunning) return
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, 130))
@@ -521,6 +657,7 @@ class RestAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         isRunning = false
         isProcessing = false
+        setScreenDimmed(false)
         updateCapsuleAppearance()
         handler.removeCallbacksAndMessages(null)
     }
@@ -530,6 +667,7 @@ class RestAccessibilityService : AccessibilityService() {
         isRunning = false
         isProcessing = false
         handler.removeCallbacksAndMessages(null)
-        floatingView?.let { windowManager.removeView(it) }
+        dimOverlayView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
+        floatingView?.let { try { windowManager.removeView(it) } catch (_: Exception) {} }
     }
 }
