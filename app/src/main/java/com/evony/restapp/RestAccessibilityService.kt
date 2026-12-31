@@ -207,7 +207,7 @@ class RestAccessibilityService : AccessibilityService() {
                     var hardwareBitmap: Bitmap? = null
                     var bitmap: Bitmap? = null
                     try {
-                        hardwareBitmap = Bitmap.wrapHardwareBitmap(
+                        hardwareBitmap = Bitmap.wrapHardwareBuffer(
                             screenshot.hardwareBuffer,
                             screenshot.colorSpace
                         )
