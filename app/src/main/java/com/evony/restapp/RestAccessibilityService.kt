@@ -209,6 +209,12 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
+        // 0. Agar galti se Rally Details page ("Attacking" + "Total Troops") khul jaye to wapas aayein
+        if (words.any { it.text.equals("Attacking", true) } && words.any { it.text.contains("Total Troops", true) }) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
         // 1. Stamina Check
         val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
         val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
@@ -280,7 +286,7 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (ऊपर से नीचे तक सभी 3 कार्ड्स के लिए)
+        // 3. Join Rally Check (Auto-Join और Joined को छोड़कर)
         val joinedRects = words.filter { it.text.contains("Joined", true) }.map { it.rect }
         val joins = words.filter { wItem ->
             wItem.text.startsWith("Join", true) &&
@@ -292,7 +298,7 @@ class RestAccessibilityService : AccessibilityService() {
 
         for (join in joins) {
             val cardText = words.filter {
-                it.rect.centerY() in (join.rect.top - dp(150))..(join.rect.bottom + dp(25))
+                it.rect.centerY() in (join.rect.top - dp(155))..(join.rect.bottom + dp(25))
             }.joinToString(" ") { it.text }
 
             val isBlocked = blockedBosses.any { cardText.contains(it, true) }
@@ -301,28 +307,6 @@ class RestAccessibilityService : AccessibilityService() {
             if (!isBlocked && isBossMonster) {
                 presetIndex = 0
                 tap(join.rect.centerX().toFloat(), join.rect.centerY().toFloat())
-                return
-            }
-        }
-
-        // Fallback: अगर सबसे नीचे वाले Boss Monster कार्ड का Join बटन OCR से छूट जाए
-        val bossLabels = words.filter { it.text.contains("Boss Monster", true) }
-            .distinctBy { it.rect.centerY() / 40 }
-
-        for (boss in bossLabels) {
-            val btnY = boss.rect.centerY() + dp(56)
-            if (btnY > h * 0.915f) continue
-            val alreadyJoined = joinedRects.any { abs(it.centerY() - btnY) < dp(40) }
-            if (alreadyJoined) continue
-
-            val cardText = words.filter {
-                it.rect.centerY() in (boss.rect.top - dp(95))..(boss.rect.bottom + dp(75))
-            }.joinToString(" ") { it.text }
-
-            val isBlocked = blockedBosses.any { cardText.contains(it, true) }
-            if (!isBlocked) {
-                presetIndex = 0
-                tap(w * 0.855f, btnY.toFloat())
                 return
             }
         }
