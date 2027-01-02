@@ -209,12 +209,11 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
-        // 1. Stamina Check (Use Item -> 100 Stamina Use -> Popup Use -> Top-Left Arrow Back)
+        // 1. Stamina Check
         val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
         val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
 
         if (isQuantityPopup) {
-            // Popup par sirf exact "Use" button dabaye taaki sirf 1 stamina use ho
             words.firstOrNull { it.text.equals("Use", true) && it.rect.centerX() > w * 0.45f }
                 ?.let {
                     staminaUsed = true
@@ -223,7 +222,6 @@ class RestAccessibilityService : AccessibilityService() {
                 }
         } else if (isUseItemScreen) {
             if (staminaUsed) {
-                // "Use Item" title ki seedh mein top-left back arrow par tap karein
                 staminaUsed = false
                 val header = words.firstOrNull { it.text.equals("Use Item", true) }
                 val backY = header?.rect?.centerY()?.toFloat() ?: (h * 0.065f)
@@ -231,7 +229,6 @@ class RestAccessibilityService : AccessibilityService() {
                 return
             }
 
-            // Sabse niche "100 Stamina" ke saamne wala "Use (" button dhundhein (bina count check kiye)
             val stamina100 = words.firstOrNull { it.text.contains("100 Stamina", true) }
             val targetUseBtn = if (stamina100 != null) {
                 words.firstOrNull {
@@ -240,7 +237,6 @@ class RestAccessibilityService : AccessibilityService() {
                     abs(it.rect.centerY() - stamina100.rect.centerY()) < dp(60)
                 }
             } else {
-                // Fallback: neeche ki taraf koi bhi "Use (" button (Buy ko chhodkar)
                 words.filter { it.text.contains("Use (", true) && it.rect.centerX() > w * 0.55f }
                     .maxByOrNull { it.rect.centerY() }
             }
@@ -249,13 +245,12 @@ class RestAccessibilityService : AccessibilityService() {
                 tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
                 return
             }
-        } else if (words.any { it.text.contains("Stamina", true) || it.text.contains("Replenish", true) }) {
-            // Agar koi aur Stamina/Replenish confirm popup aaye
+        } else if (words.any { it.text.contains("Replenish", true) }) {
             words.firstOrNull { it.text.equals("Use", true) || it.text.equals("Confirm", true) }
                 ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
         }
 
-        // 2. March Screen Check (Top-left March ko chhodkar sirf niche wala March button pakde)
+        // 2. March Screen Check
         val marchBtn = words.firstOrNull { it.text.equals("March", true) && it.rect.centerY() > h * 0.80f }
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
@@ -286,9 +281,11 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (Auto-Join को छोड़कर)
+        // 3. Join Rally Check (Auto-Join और Joined को छोड़कर)
         val joins = words.filter {
-            it.text.equals("Join", true) && !it.text.contains("Auto", true) &&
+            it.text.startsWith("Join", true) &&
+            !it.text.equals("Joined", true) &&
+            !it.text.contains("Auto", true) &&
             it.rect.centerX() > w * 0.70 && it.rect.centerY() < h * 0.90
         }.distinctBy { it.rect.centerY() / 35 }
 
