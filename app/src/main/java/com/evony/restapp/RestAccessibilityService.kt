@@ -41,10 +41,11 @@ class RestAccessibilityService : AccessibilityService() {
     private var lastScrollTime = 0L
     private var scrollDown = true
     private var busyUntil = 0L
+    private var staminaUsed = false
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
-    // सिर्फ़ यही 8 नाम ब्लॉक रहेंगे
+    // सिर्फ यही 8 नाम ब्लॉक रहेंगे
     private val blockedBosses = listOf(
         "Silver Lionheart",
         "Obsidian",
@@ -139,6 +140,7 @@ class RestAccessibilityService : AccessibilityService() {
                         isRunning = !isRunning
                         presetIndex = 0
                         busyUntil = 0L
+                        staminaUsed = false
                         updateUI()
                     }
                     true
@@ -185,6 +187,7 @@ class RestAccessibilityService : AccessibilityService() {
                         isScanning = false
                     }
             }
+
             override fun onFailure(code: Int) { isScanning = false }
         })
     }
@@ -206,8 +209,48 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
-        // 1. Stamina Check
-        if (words.any { it.text.contains("Stamina", true) || it.text.contains("Replenish", true) }) {
+        // 1. Stamina Check (Use Item -> 100 Stamina Use -> Popup Use -> Top-Left Arrow Back)
+        val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
+        val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
+
+        if (isQuantityPopup) {
+            // Popup par sirf exact "Use" button dabaye taaki sirf 1 stamina use ho
+            words.firstOrNull { it.text.equals("Use", true) && it.rect.centerX() > w * 0.45f }
+                ?.let {
+                    staminaUsed = true
+                    tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
+                    return
+                }
+        } else if (isUseItemScreen) {
+            if (staminaUsed) {
+                // "Use Item" title ki seedh mein top-left back arrow par tap karein
+                staminaUsed = false
+                val header = words.firstOrNull { it.text.equals("Use Item", true) }
+                val backY = header?.rect?.centerY()?.toFloat() ?: (h * 0.065f)
+                tap(w * 0.065f, backY)
+                return
+            }
+
+            // Sabse niche "100 Stamina" ke saamne wala "Use (" button dhundhein (bina count check kiye)
+            val stamina100 = words.firstOrNull { it.text.contains("100 Stamina", true) }
+            val targetUseBtn = if (stamina100 != null) {
+                words.firstOrNull {
+                    it.text.startsWith("Use", true) &&
+                    it.rect.centerX() > w * 0.55f &&
+                    abs(it.rect.centerY() - stamina100.rect.centerY()) < dp(60)
+                }
+            } else {
+                // Fallback: neeche ki taraf koi bhi "Use (" button (Buy ko chhodkar)
+                words.filter { it.text.contains("Use (", true) && it.rect.centerX() > w * 0.55f }
+                    .maxByOrNull { it.rect.centerY() }
+            }
+
+            targetUseBtn?.let {
+                tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
+                return
+            }
+        } else if (words.any { it.text.contains("Stamina", true) || it.text.contains("Replenish", true) }) {
+            // Agar koi aur Stamina/Replenish confirm popup aaye
             words.firstOrNull { it.text.equals("Use", true) || it.text.equals("Confirm", true) }
                 ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
         }
