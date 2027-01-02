@@ -43,6 +43,7 @@ class RestAccessibilityService : AccessibilityService() {
     private var busyUntil = 0L
     private var staminaUsed = false
     private var staminaCooldownUntil = 0L
+    private var lastBackTime = 0L
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
@@ -143,6 +144,7 @@ class RestAccessibilityService : AccessibilityService() {
                         busyUntil = 0L
                         staminaUsed = false
                         staminaCooldownUntil = 0L
+                        lastBackTime = 0L
                         updateUI()
                     }
                     true
@@ -211,13 +213,17 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
-        // 0. अगर लिस्ट खिसकने से Rally Details पेज ("Total Troops" / "Join Alliance War") खुल जाए तो तुरंत वापस आएं
+        // 0. अगर गलती से "Quit" पॉपअप आए तो Cancel दबाएं, या Rally Details पेज खुले तो Back दबाएं
+        if (words.any { it.text.contains("Quit", true) && it.text.contains("game", true) }) {
+            words.firstOrNull { it.text.equals("Cancel", true) }
+                ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
+        }
         if (words.any { it.text.contains("Total Troops", true) || it.text.contains("Join Alliance War", true) }) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             return
         }
 
-        // 1. Stamina Check (सिर्फ 1 बार Stamina लेने के लिए cooldown के साथ)
+        // 1. Stamina Check (केवल 1 बार 100 Stamina लेकर वापस आना)
         val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
         val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
 
@@ -268,15 +274,16 @@ class RestAccessibilityService : AccessibilityService() {
                 }
         }
 
-        // 2. March Screen Check (आपका वर्किंग कोड)
+        // 2. March Screen Check (World Map के top-left March को छोड़कर केवल नीचे वाला March बटन)
         val marchBtn = words.firstOrNull { it.text.equals("March", true) && it.rect.centerY() > h * 0.80f }
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
             if (!noGeneral && presetIndex > 0) {
-                // जनरल लग गया है -> March दबाएं
+                // जनरल लग गया है -> March दबाएं और 4.5 सेकंड रुकें ताकि Joined अपडेट हो जाए
                 if (marchBtn != null) tap(marchBtn.rect.centerX().toFloat(), marchBtn.rect.centerY().toFloat())
                 else tap(w * 0.78f, h * 0.96f)
                 presetIndex = 0
+                busyUntil = now + 4500L
                 return
             }
 
@@ -299,30 +306,34 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (सबसे नीचे वाली रैली पहले - आपका वर्किंग कोड)
-        val joins = words.filter {
-            it.text.equals("Join", true) && !it.text.contains("Auto", true) &&
-            it.rect.centerX() > w * 0.70 && it.rect.centerY() < h * 0.90
+        // 3. Join Rally Check (सबसे नीचे वाली रैली भी पकड़े - Join या Join 00:00:10 दोनों के लिए)
+        val joinedRects = words.filter { it.text.contains("Joined", true) }.map { it.rect }
+        val joins = words.filter { wItem ->
+            wItem.text.startsWith("Join", true) &&
+            !wItem.text.contains("Joined", true) &&
+            !wItem.text.contains("Auto", true) &&
+            !wItem.text.contains("Alliance", true) &&
+            wItem.rect.centerX() > w * 0.68 && wItem.rect.centerY() < h * 0.92 &&
+            joinedRects.none { abs(it.centerY() - wItem.rect.centerY()) < dp(35) }
         }.distinctBy { it.rect.centerY() / 35 }
-            .sortedByDescending { it.rect.centerY() }
 
         for (join in joins) {
             val cardText = words.filter {
-                it.rect.centerY() in (join.rect.top - dp(135))..(join.rect.bottom + dp(20))
+                it.rect.centerY() in (join.rect.top - dp(145))..(join.rect.bottom + dp(25))
             }.joinToString(" ") { it.text }
 
             val isBlocked = blockedBosses.any { cardText.contains(it, true) }
-            val isBossMonster = cardText.contains("Boss Monster", true)
+            val isBossMonster = cardText.contains("Boss Monster", true) || cardText.contains("BossMonster", true)
 
             // PvP (जिसमें Boss Monster नहीं होता) और 8 ब्लॉक नामों को छोड़कर बाकी सब जॉइन करें
             if (!isBlocked && isBossMonster) {
                 presetIndex = 0
-                tap(join.rect.centerX().toFloat(), join.rect.centerY().toFloat())
+                tap(join.rect.centerX().toFloat(), (join.rect.centerY() - dp(3)).toFloat())
                 return
             }
         }
 
-        // 4. Alliance War लिस्ट में हैं तो हर 22 सेकंड में स्क्रॉल करें
+        // 4. Alliance War लिस्ट में हैं तो आपके पहले वाले कोड की तरह हर 22 सेकंड में (0.72f <-> 0.35f) स्क्रॉल करें
         if (words.any { it.text.equals("Alliance War", true) || it.text.contains("Battle Logs", true) }) {
             if (now - lastScrollTime >= 22000L) {
                 scroll(w * 0.5f, if (scrollDown) h * 0.72f else h * 0.35f, if (scrollDown) h * 0.35f else h * 0.72f)
@@ -332,15 +343,32 @@ class RestAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 5. बाहर होने पर सीधे दो मुट्ठियों वाले आइकन पर टैप करें
+        // 5. बाहर मेन स्क्रीन पर होने पर सीधे दो मुट्ठियों वाले आइकन पर टैप करें
         if (words.any { it.text.equals("Alliance", true) || it.text.equals("Mail", true) }) {
             tap(w * 0.915f, h * 0.675f)
+            return
+        }
+
+        // 6. पॉपअप के दाईं तरफ वाले Cross (X) को बंद करें, या गलत पेज से बाहर निकलने के लिए Top-Left Back Arrow दबाएं
+        if (words.isNotEmpty() && now - lastBackTime >= 3500L) {
+            val closeX = words.filter {
+                (it.text.equals("X", true) || it.text == "×") &&
+                it.rect.centerX() > w * 0.65f &&
+                it.rect.centerY() in (h * 0.05f).toInt()..(h * 0.80f).toInt()
+            }.minByOrNull { it.rect.centerY() }
+
+            if (closeX != null) {
+                tap(closeX.rect.centerX().toFloat(), closeX.rect.centerY().toFloat())
+            } else {
+                tap(w * 0.065f, h * 0.065f)
+            }
+            lastBackTime = now
         }
     }
 
     private fun tap(x: Float, y: Float) {
         val p = Path().apply { moveTo(x, y) }
-        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0L, 60L)).build(), null, null)
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0L, 90L)).build(), null, null)
     }
 
     private fun scroll(x: Float, y1: Float, y2: Float) {
