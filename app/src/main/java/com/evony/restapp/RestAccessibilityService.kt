@@ -255,15 +255,14 @@ class RestAccessibilityService : AccessibilityService() {
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
             if (!noGeneral && presetIndex > 0) {
-                // जनरल लग गया है -> March दबाएं
                 if (marchBtn != null) tap(marchBtn.rect.centerX().toFloat(), marchBtn.rect.centerY().toFloat())
                 else tap(w * 0.78f, h * 0.96f)
                 presetIndex = 0
+                busyUntil = now + 5000L
                 return
             }
 
             if (presetIndex >= presetXRatios.size) {
-                // कोई जनरल खाली नहीं है -> 12 सेकंड का रेस्ट लेकर वापस जाएं
                 presetIndex = 0
                 busyUntil = now + 12000L
                 performGlobalAction(GLOBAL_ACTION_BACK)
@@ -281,26 +280,49 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (Auto-Join और Joined को छोड़कर)
-        val joins = words.filter {
-            it.text.startsWith("Join", true) &&
-            !it.text.equals("Joined", true) &&
-            !it.text.contains("Auto", true) &&
-            it.rect.centerX() > w * 0.70 && it.rect.centerY() < h * 0.90
+        // 3. Join Rally Check (ऊपर से नीचे तक सभी 3 कार्ड्स के लिए)
+        val joinedRects = words.filter { it.text.contains("Joined", true) }.map { it.rect }
+        val joins = words.filter { wItem ->
+            wItem.text.startsWith("Join", true) &&
+            !wItem.text.contains("Joined", true) &&
+            !wItem.text.contains("Auto", true) &&
+            wItem.rect.centerX() > w * 0.70 && wItem.rect.centerY() < h * 0.92 &&
+            joinedRects.none { abs(it.centerY() - wItem.rect.centerY()) < dp(35) }
         }.distinctBy { it.rect.centerY() / 35 }
 
         for (join in joins) {
             val cardText = words.filter {
-                it.rect.centerY() in (join.rect.top - dp(135))..(join.rect.bottom + dp(20))
+                it.rect.centerY() in (join.rect.top - dp(150))..(join.rect.bottom + dp(25))
             }.joinToString(" ") { it.text }
 
             val isBlocked = blockedBosses.any { cardText.contains(it, true) }
             val isBossMonster = cardText.contains("Boss Monster", true)
 
-            // PvP (जिसमें Boss Monster नहीं होता) और 8 ब्लॉक नामों को छोड़कर बाकी सब जॉइन करें
             if (!isBlocked && isBossMonster) {
                 presetIndex = 0
                 tap(join.rect.centerX().toFloat(), join.rect.centerY().toFloat())
+                return
+            }
+        }
+
+        // Fallback: अगर सबसे नीचे वाले Boss Monster कार्ड का Join बटन OCR से छूट जाए
+        val bossLabels = words.filter { it.text.contains("Boss Monster", true) }
+            .distinctBy { it.rect.centerY() / 40 }
+
+        for (boss in bossLabels) {
+            val btnY = boss.rect.centerY() + dp(56)
+            if (btnY > h * 0.915f) continue
+            val alreadyJoined = joinedRects.any { abs(it.centerY() - btnY) < dp(40) }
+            if (alreadyJoined) continue
+
+            val cardText = words.filter {
+                it.rect.centerY() in (boss.rect.top - dp(95))..(boss.rect.bottom + dp(75))
+            }.joinToString(" ") { it.text }
+
+            val isBlocked = blockedBosses.any { cardText.contains(it, true) }
+            if (!isBlocked) {
+                presetIndex = 0
+                tap(w * 0.855f, btnY.toFloat())
                 return
             }
         }
