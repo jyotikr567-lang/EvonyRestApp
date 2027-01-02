@@ -42,6 +42,7 @@ class RestAccessibilityService : AccessibilityService() {
     private var scrollDown = true
     private var busyUntil = 0L
     private var staminaUsed = false
+    private var staminaCooldownUntil = 0L
 
     private val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
@@ -141,6 +142,7 @@ class RestAccessibilityService : AccessibilityService() {
                         presetIndex = 0
                         busyUntil = 0L
                         staminaUsed = false
+                        staminaCooldownUntil = 0L
                         updateUI()
                     }
                     true
@@ -209,20 +211,30 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
-        // 1. Stamina Check (Confirm -> Use Item 100 Stamina -> Popup Use -> Top-Left Back)
+        // 0. अगर लिस्ट खिसकने से Rally Details पेज ("Total Troops" / "Join Alliance War") खुल जाए तो तुरंत वापस आएं
+        if (words.any { it.text.contains("Total Troops", true) || it.text.contains("Join Alliance War", true) }) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            return
+        }
+
+        // 1. Stamina Check (सिर्फ 1 बार Stamina लेने के लिए cooldown के साथ)
         val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
         val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
 
         if (isQuantityPopup) {
+            if (now < staminaCooldownUntil) return
             words.firstOrNull { it.text.equals("Use", true) && it.rect.centerX() > w * 0.45f }
                 ?.let {
                     staminaUsed = true
+                    staminaCooldownUntil = now + 4500L
                     tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
                     return
                 }
         } else if (isUseItemScreen) {
+            if (now < staminaCooldownUntil) return
             if (staminaUsed) {
                 staminaUsed = false
+                staminaCooldownUntil = now + 2500L
                 val header = words.firstOrNull { it.text.equals("Use Item", true) }
                 val backY = header?.rect?.centerY()?.toFloat() ?: (h * 0.065f)
                 tap(w * 0.065f, backY)
@@ -242,15 +254,21 @@ class RestAccessibilityService : AccessibilityService() {
             }
 
             targetUseBtn?.let {
+                staminaCooldownUntil = now + 2500L
                 tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
                 return
             }
         } else if (words.any { it.text.contains("Stamina", true) || it.text.contains("Replenish", true) }) {
+            if (now < staminaCooldownUntil) return
             words.firstOrNull { it.text.equals("Use", true) || it.text.equals("Confirm", true) }
-                ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
+                ?.let {
+                    staminaCooldownUntil = now + 2500L
+                    tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
+                    return
+                }
         }
 
-        // 2. March Screen Check (World Map ke top-left March ko chhodkar sirf niche wala March button)
+        // 2. March Screen Check (आपका वर्किंग कोड)
         val marchBtn = words.firstOrNull { it.text.equals("March", true) && it.rect.centerY() > h * 0.80f }
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
@@ -281,7 +299,7 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (सबसे नीचे वाली रैली पहले - आपका पुराना कोड)
+        // 3. Join Rally Check (सबसे नीचे वाली रैली पहले - आपका वर्किंग कोड)
         val joins = words.filter {
             it.text.equals("Join", true) && !it.text.contains("Auto", true) &&
             it.rect.centerX() > w * 0.70 && it.rect.centerY() < h * 0.90
