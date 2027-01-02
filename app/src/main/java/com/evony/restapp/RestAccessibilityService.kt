@@ -245,7 +245,7 @@ class RestAccessibilityService : AccessibilityService() {
                 tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat())
                 return
             }
-        } else if (words.any { it.text.contains("Replenish", true) }) {
+        } else if (words.any { it.text.contains("Stamina", true) || it.text.contains("Replenish", true) }) {
             words.firstOrNull { it.text.equals("Use", true) || it.text.equals("Confirm", true) }
                 ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
         }
