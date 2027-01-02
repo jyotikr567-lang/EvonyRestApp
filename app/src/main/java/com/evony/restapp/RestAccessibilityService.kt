@@ -305,7 +305,7 @@ class RestAccessibilityService : AccessibilityService() {
         }
 
         // 4. Alliance War लिस्ट में हैं तो हर 22 सेकंड में स्क्रॉल करें
-        if (words.any { it.text.equals("Alliance War", true) || it.text.contains("Rallying", true) }) {
+        if (words.any { it.text.equals("Alliance War", true) || it.text.contains("Battle Logs", true) }) {
             if (now - lastScrollTime >= 22000L) {
                 scroll(w * 0.5f, if (scrollDown) h * 0.72f else h * 0.35f, if (scrollDown) h * 0.35f else h * 0.72f)
                 scrollDown = !scrollDown
