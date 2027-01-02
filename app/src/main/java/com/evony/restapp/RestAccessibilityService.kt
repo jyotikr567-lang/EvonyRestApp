@@ -209,13 +209,7 @@ class RestAccessibilityService : AccessibilityService() {
         val h = resources.displayMetrics.heightPixels
         val now = System.currentTimeMillis()
 
-        // 0. Agar galti se Rally Details page ("Attacking" + "Total Troops") khul jaye to wapas aayein
-        if (words.any { it.text.equals("Attacking", true) } && words.any { it.text.contains("Total Troops", true) }) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            return
-        }
-
-        // 1. Stamina Check
+        // 1. Stamina Check (Confirm -> Use Item 100 Stamina -> Popup Use -> Top-Left Back)
         val isUseItemScreen = words.any { it.text.contains("Use Item", true) || it.text.contains("Please select an item", true) }
         val isQuantityPopup = words.any { it.text.contains("You can receive", true) || it.text.equals("Max", true) }
 
@@ -256,19 +250,20 @@ class RestAccessibilityService : AccessibilityService() {
                 ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
         }
 
-        // 2. March Screen Check
+        // 2. March Screen Check (World Map ke top-left March ko chhodkar sirf niche wala March button)
         val marchBtn = words.firstOrNull { it.text.equals("March", true) && it.rect.centerY() > h * 0.80f }
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
             if (!noGeneral && presetIndex > 0) {
+                // जनरल लग गया है -> March दबाएं
                 if (marchBtn != null) tap(marchBtn.rect.centerX().toFloat(), marchBtn.rect.centerY().toFloat())
                 else tap(w * 0.78f, h * 0.96f)
                 presetIndex = 0
-                busyUntil = now + 5000L
                 return
             }
 
             if (presetIndex >= presetXRatios.size) {
+                // कोई जनरल खाली नहीं है -> 12 सेकंड का रेस्ट लेकर वापस जाएं
                 presetIndex = 0
                 busyUntil = now + 12000L
                 performGlobalAction(GLOBAL_ACTION_BACK)
@@ -286,24 +281,22 @@ class RestAccessibilityService : AccessibilityService() {
 
         if (now < busyUntil) return
 
-        // 3. Join Rally Check (Auto-Join और Joined को छोड़कर)
-        val joinedRects = words.filter { it.text.contains("Joined", true) }.map { it.rect }
-        val joins = words.filter { wItem ->
-            wItem.text.startsWith("Join", true) &&
-            !wItem.text.contains("Joined", true) &&
-            !wItem.text.contains("Auto", true) &&
-            wItem.rect.centerX() > w * 0.70 && wItem.rect.centerY() < h * 0.92 &&
-            joinedRects.none { abs(it.centerY() - wItem.rect.centerY()) < dp(35) }
+        // 3. Join Rally Check (सबसे नीचे वाली रैली पहले - आपका पुराना कोड)
+        val joins = words.filter {
+            it.text.equals("Join", true) && !it.text.contains("Auto", true) &&
+            it.rect.centerX() > w * 0.70 && it.rect.centerY() < h * 0.90
         }.distinctBy { it.rect.centerY() / 35 }
+            .sortedByDescending { it.rect.centerY() }
 
         for (join in joins) {
             val cardText = words.filter {
-                it.rect.centerY() in (join.rect.top - dp(155))..(join.rect.bottom + dp(25))
+                it.rect.centerY() in (join.rect.top - dp(135))..(join.rect.bottom + dp(20))
             }.joinToString(" ") { it.text }
 
             val isBlocked = blockedBosses.any { cardText.contains(it, true) }
             val isBossMonster = cardText.contains("Boss Monster", true)
 
+            // PvP (जिसमें Boss Monster नहीं होता) और 8 ब्लॉक नामों को छोड़कर बाकी सब जॉइन करें
             if (!isBlocked && isBossMonster) {
                 presetIndex = 0
                 tap(join.rect.centerX().toFloat(), join.rect.centerY().toFloat())
