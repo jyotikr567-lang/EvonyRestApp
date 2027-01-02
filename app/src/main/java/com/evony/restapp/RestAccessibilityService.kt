@@ -39,7 +39,7 @@ class RestAccessibilityService : AccessibilityService() {
     private val presetXRatios = listOf(0.105f, 0.215f, 0.325f, 0.435f, 0.550f, 0.660f)
     private var presetIndex = 0
     private var lastScrollTime = 0L
-    private var scrollDown = true
+    private var scrollStep = 0
     private var busyUntil = 0L
     private var staminaUsed = false
     private var staminaCooldownUntil = 0L
@@ -255,7 +255,7 @@ class RestAccessibilityService : AccessibilityService() {
                     abs(it.rect.centerY() - stamina100.rect.centerY()) < dp(60)
                 }
             } else {
-                words.filter { it.text.contains("Use (", true) && it.rect.centerX() > w * 0.55f }
+                words.filter { it.text.startsWith("Use", true) && it.rect.centerX() > w * 0.55f }
                     .maxByOrNull { it.rect.centerY() }
             }
 
@@ -325,7 +325,7 @@ class RestAccessibilityService : AccessibilityService() {
             val isBlocked = blockedBosses.any { cardText.contains(it, true) }
             val isBossMonster = cardText.contains("Boss Monster", true) || cardText.contains("BossMonster", true)
 
-            // PvP (जिसमें Boss Monster नहीं होता) और 8 ब्लॉक नामों को छोड़कर बाकी सब जॉइन करें
+            // PVP (जिसमें Boss Monster नहीं होता) और 8 ब्लॉक नामों को छोड़कर बाकी सब जॉइन करें
             if (!isBlocked && isBossMonster) {
                 presetIndex = 0
                 tap(join.rect.centerX().toFloat(), (join.rect.centerY() - dp(3)).toFloat())
@@ -333,17 +333,22 @@ class RestAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 4. Alliance War लिस्ट में हैं तो आपके पहले वाले कोड की तरह हर 22 सेकंड में (0.72f <-> 0.35f) स्क्रॉल करें
+        // 4. Alliance War लिस्ट में हैं तो मैनुअल अंगूठे की तरह छोटे-छोटे स्टेप्स में स्क्रॉल करें
         if (words.any { it.text.equals("Alliance War", true) || it.text.contains("Battle Logs", true) }) {
-            if (now - lastScrollTime >= 22000L) {
-                scroll(w * 0.5f, if (scrollDown) h * 0.72f else h * 0.35f, if (scrollDown) h * 0.35f else h * 0.72f)
-                scrollDown = !scrollDown
+            if (now - lastScrollTime >= 15000L) {
+                val isDown = scrollStep < 2
+                scroll(
+                    w * 0.5f,
+                    if (isDown) h * 0.65f else h * 0.45f,
+                    if (isDown) h * 0.45f else h * 0.65f
+                )
+                scrollStep = (scrollStep + 1) % 4
                 lastScrollTime = now
             }
             return
         }
 
-        // 5. बाहर मेन स्क्रीन पर होने पर सीधे दो मुट्ठियों वाले आइकन पर टैप करें
+        // 5. बाहर मेन स्क्रीन पर होने पर सीधी दो मुट्ठियों वाले आइकन पर टैप करें
         if (words.any { it.text.equals("Alliance", true) || it.text.equals("Mail", true) }) {
             tap(w * 0.915f, h * 0.675f)
             return
@@ -372,8 +377,12 @@ class RestAccessibilityService : AccessibilityService() {
     }
 
     private fun scroll(x: Float, y1: Float, y2: Float) {
-        val p = Path().apply { moveTo(x, y1); lineTo(x, y2) }
-        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0L, 400L)).build(), null, null)
+        val midY = (y1 + y2) / 2f
+        val p = Path().apply {
+            moveTo(x, y1)
+            quadTo(x - dp(12).toFloat(), midY, x + dp(4).toFloat(), y2)
+        }
+        dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0L, 750L)).build(), null, null)
     }
 
     private fun dp(v: Int): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
