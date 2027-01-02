@@ -255,8 +255,8 @@ class RestAccessibilityService : AccessibilityService() {
                 ?.let { tap(it.rect.centerX().toFloat(), it.rect.centerY().toFloat()); return }
         }
 
-        // 2. March Screen Check
-        val marchBtn = words.firstOrNull { it.text.equals("March", true) }
+        // 2. March Screen Check (Top-left March ko chhodkar sirf niche wala March button pakde)
+        val marchBtn = words.firstOrNull { it.text.equals("March", true) && it.rect.centerY() > h * 0.80f }
         if (marchBtn != null || words.any { it.text.contains("Select a Preset", true) }) {
             val noGeneral = words.any { it.text.contains("Select a Main General", true) }
             if (!noGeneral && presetIndex > 0) {
